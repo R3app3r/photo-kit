@@ -5,8 +5,8 @@ Deterministic on purpose: every decision is made by the code and written to repo
 small model) only reads the report and the sheets and edits overrides.json, never the pixels.
 
   python photo_kit.py process IN_DIR OUT_DIR [--config cfg.json] [--overrides overrides.json] [--only stem,stem]
-  python photo_kit.py cards OUT_DIR CARDS.json [--config cfg.json]
-  python photo_kit.py verify OUT_DIR
+  python photo_kit.py cards OUT_DIR CARDS.json [--config cfg.json]      (uses OUT_DIR/<stem>/00_master.png)
+  python photo_kit.py verify OUT_DIR                                  (checks that no metadata is left)
 
 Requires: Pillow, numpy, opencv-python-headless; fontTools + brotli only for woff2 fonts.
 """
@@ -17,10 +17,12 @@ import numpy as np
 import cv2
 from PIL import Image, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent  # <skill-folder>/scripts
 DEFAULTS = HERE.parent / "config.default.json"
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
 
+
+# ---------------------------------------------------------------- config
 
 def deep_merge(a, b):
     out = dict(a)
@@ -34,7 +36,7 @@ def load_config(path):
     if path:
         p = Path(path)
         cfg = deep_merge(cfg, json.loads(p.read_text(encoding="utf-8")))
-        cfg["_base"] = str(p.parent)
+        cfg["_base"] = str(p.parent)   # relative brand paths resolve against the project config
     else:
         cfg["_base"] = str(Path.cwd())
     return cfg
@@ -47,13 +49,15 @@ def rel(cfg, p):
     return q if q.is_absolute() else Path(cfg["_base"]) / q
 
 
+# ---------------------------------------------------------------- load / colour
+
 def load_rgb(path, long_edge):
     im = Image.open(path)
     im = ImageOps.exif_transpose(im)
     icc = im.info.get("icc_profile")
     if im.mode not in ("RGB", "RGBA", "L"):
         im = im.convert("RGB")
-    if icc:
+    if icc:  # phones often shoot Display P3: convert to sRGB before any maths
         try:
             src = ImageCms.ImageCmsProfile(__import__("io").BytesIO(icc))
             im = ImageCms.profileToProfile(im.convert("RGB"), src, ImageCms.createProfile("sRGB"), outputMode="RGB")
@@ -67,12 +71,14 @@ def load_rgb(path, long_edge):
 
 
 def to_img(a):
-    return Image.fromarray(np.clip(a * 255.0 + 0.5, 0, 255).astype(np.uint8), "RGB")
+    return Image.fromarray(np.clip(a * 255.0 + 0.5, 0, 255).astype(np.uint8), "RGB")  # fresh image: no metadata
 
 
 def luma(a):
     return a[..., 0] * 0.2126 + a[..., 1] * 0.7152 + a[..., 2] * 0.0722
 
+
+# ---------------------------------------------------------------- corrections
 
 def white_balance(a, c, log):
     L = luma(a)
@@ -87,7 +93,7 @@ def white_balance(a, c, log):
     gains = m.mean() / np.maximum(m, 1e-4)
     gains = np.clip(gains, 1 - c["wb_max_gain"], 1 + c["wb_max_gain"])
     gains = 1 + (gains - 1) * c["wb_strength"]
-    gains /= gains.max()
+    gains /= gains.max()  # never push a channel above its old ceiling (whites must not clip)
     log["wb"] = "gains R%.3f G%.3f B%.3f (neutral area %.0f%%)" % (*gains, share * 100)
     return a * gains
 
@@ -115,7 +121,7 @@ def vibrance(a, c, log):
         return a
     L = luma(a)[..., None]
     s = (a.max(axis=2) - a.min(axis=2))[..., None]
-    a = np.clip(L + (a - L) * (1 + v * (1 - np.clip(s * 2, 0, 1))), 0, 1)
+    a = np.clip(L + (a - L) * (1 + v * (1 - np.clip(s * 2, 0, 1))), 0, 1)  # low-saturation colours gain most
     log["vibrance"] = f"+{v:.2f}"
     return a
 
@@ -124,11 +130,11 @@ def clarity(a, c, log):
     k = c.get("clarity", 0)
     if k <= 0:
         return a
-    lab = cv2.cvtColor(a.astype(np.float32), cv2.COLOR_RGB2LAB)
+    lab = cv2.cvtColor(a.astype(np.float32), cv2.COLOR_RGB2LAB)  # L 0..100
     L = lab[..., 0].copy()
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
     Lc = clahe.apply(np.clip(L * 2.55, 0, 255).astype(np.uint8)).astype(np.float32) / 2.55
-    lab[..., 0] = L + (Lc - L) * k
+    lab[..., 0] = L + (Lc - L) * k  # blend: 0 = off, 1 = full local contrast
     log["clarity"] = f"+{k:.2f}"
     return np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
 
@@ -144,9 +150,9 @@ def detect_vertical_lines(gray8, c):
     out = []
     if lines is None:
         return out
-    for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):
+    for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):  # OpenCV 4: (N,1,4), OpenCV 5: (N,4)
         dx, dy = x2 - x1, y2 - y1
-        ang = math.degrees(math.atan2(dx, dy))
+        ang = math.degrees(math.atan2(dx, dy))  # 0 = vertical
         ang = (ang + 90) % 180 - 90
         if abs(ang) <= c["verticals_search_deg"]:
             out.append((x1 / s, y1 / s, x2 / s, y2 / s, math.hypot(dx, dy) / s, ang))
@@ -154,6 +160,7 @@ def detect_vertical_lines(gray8, c):
 
 
 def vanishing_point(lines, w, h):
+    """Weighted least-squares intersection of near-vertical lines, centred coords; None = parallel."""
     cx, cy = w / 2, h / 2
     rows, wts = [], []
     for x1, y1, x2, y2, ln, _ in lines:
@@ -186,11 +193,13 @@ def verticals(a, c, log, force=None):
     vp = vanishing_point(lines, w, h)
     cx, cy = w / 2, h / 2
     if vp is None or abs(vp[1]) > 1e6:
+        # verticals already parallel: only remove a tilt
         tilt = float(np.average([l[5] for l in lines], weights=[l[4] for l in lines]))
         H = np.array([[1, math.tan(math.radians(tilt)), 0], [0, 1, 0], [0, 0, 1.0]])
         kind = f"tilt {tilt:+.2f} deg"
     else:
         vx, vy = vp
+        # implied lean at the image corners; refuse huge corrections (wide-angle shots, wrong lines)
         lean = max(abs(math.degrees(math.atan2(vx - x, vy - y))) for x in (-cx, cx) for y in (-cy, cy))
         lean = min(lean, 180 - lean)
         if lean > c["verticals_max_deg"]:
@@ -220,6 +229,7 @@ def verticals(a, c, log, force=None):
     if crop.size == 0 or crop.shape[0] < 0.8 * h or crop.shape[1] < 0.8 * w:
         log["verticals"] = f"skipped ({kind}: would crop more than 20%)"
         return a
+    # self-check: the correction must make the verticals straighter, otherwise keep the original
     after_lines = detect_vertical_lines((luma(np.clip(crop, 0, 1)) * 255).astype(np.uint8), c)
     if after_lines:
         after = float(np.average([abs(l[5]) for l in after_lines], weights=[l[4] for l in after_lines]))
@@ -233,6 +243,7 @@ def verticals(a, c, log, force=None):
 
 
 def denoise(a, c, log):
+    """Remove JPEG blocking/noise before anything amplifies it. Strength follows the measured noise."""
     if c.get("denoise_max", 0) <= 0:
         return a
     u8 = np.clip(a * 255 + 0.5, 0, 255).astype(np.uint8)
@@ -249,7 +260,7 @@ def denoise(a, c, log):
 
 
 def correct(a, c, ov, log):
-    c = deep_merge(c, ov.get("correction", {}))
+    c = deep_merge(c, ov.get("correction", {}))  # per-photo settings, e.g. {"verticals_max_deg": 15}
     a = denoise(a, c, log)
     if ov.get("rotate"):
         img = to_img(a).rotate(-float(ov["rotate"]), resample=Image.BICUBIC, expand=False)
@@ -264,6 +275,8 @@ def correct(a, c, ov, log):
     return np.clip(a, 0, 1)
 
 
+# ---------------------------------------------------------------- crops / exports
+
 def energy_map(a):
     g = (luma(a) * 255).astype(np.uint8)
     s = 400 / max(g.shape)
@@ -275,33 +288,45 @@ def energy_map(a):
     return e * (0.5 + centre), s
 
 
-def best_crop(a, ratio, focus=None, energy=None):
+def best_crop(a, ratio, focus=None, energy=None, region=None):
+    """Largest window of the given ratio; slides along the free axis to keep the most detail (or the focus point).
+    `region` [x0, y0, x1, y1] (0-1 of the master) keeps every window inside that box. A focus on the box's edge pins
+    all ratios to that edge, which one focus alone cannot do: it centres the window, so each ratio lands elsewhere."""
     h, w = a.shape[:2]
-    if w / h > ratio:
-        cw, ch = round(h * ratio), h
+    rx0, ry0, rx1, ry1 = 0, 0, w, h
+    if region:
+        if len(region) != 4 or not 0 <= region[0] < region[2] <= 1 or not 0 <= region[1] < region[3] <= 1:
+            raise SystemExit(f"region must be [x0, y0, x1, y1] with 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1, got {region}")
+        rx0, ry0, rx1, ry1 = round(region[0] * w), round(region[1] * h), round(region[2] * w), round(region[3] * h)
+    rw, rh = rx1 - rx0, ry1 - ry0
+    if rw / rh > ratio:
+        cw, ch = round(rh * ratio), rh
     else:
-        cw, ch = w, round(w / ratio)
+        cw, ch = rw, round(rw / ratio)
     if focus:
         fx, fy = focus[0] * w, focus[1] * h
-        x0 = int(np.clip(fx - cw / 2, 0, w - cw)); y0 = int(np.clip(fy - ch / 2, 0, h - ch))
+        x0 = int(np.clip(fx - cw / 2, rx0, rx1 - cw)); y0 = int(np.clip(fy - ch / 2, ry0, ry1 - ch))
         return x0, y0, cw, ch
     e, s = energy
-    if cw < w:
+    e = e[round(ry0 * s):round(ry1 * s), round(rx0 * s):round(rx1 * s)]
+    if cw < rw:
         col = e.sum(axis=0); win = max(1, round(cw * s))
         cs = np.concatenate([[0], np.cumsum(col)])
         sums = cs[win:] - cs[:-win] if win < len(col) else np.array([cs[-1]])
-        x0 = int(round(int(np.argmax(sums)) / s)); x0 = min(max(x0, 0), w - cw)
-        return x0, 0, cw, ch
-    if ch < h:
+        x0 = rx0 + int(round(int(np.argmax(sums)) / s)); x0 = min(max(x0, rx0), rx1 - cw)
+        return x0, ry0, cw, ch
+    if ch < rh:
         row = e.sum(axis=1); win = max(1, round(ch * s))
         cs = np.concatenate([[0], np.cumsum(row)])
         sums = cs[win:] - cs[:-win] if win < len(row) else np.array([cs[-1]])
-        y0 = int(round(int(np.argmax(sums)) / s)); y0 = min(max(y0, 0), h - ch)
-        return 0, y0, cw, ch
-    return 0, 0, w, h
+        y0 = ry0 + int(round(int(np.argmax(sums)) / s)); y0 = min(max(y0, ry0), ry1 - ch)
+        return rx0, y0, cw, ch
+    return rx0, ry0, rw, rh
 
 
 def sharpen(img, c, shrink):
+    """Unsharp mask on brightness only (no colour fringes). `shrink` = source px per output px: strong after a big
+    downscale, gentle at 1:1, very light when the photo was enlarged (it would only sharpen artefacts)."""
     sh = c["sharpen"]
     if shrink >= 1.5:
         radius, pct = sh["radius"], sh["percent"]
@@ -316,7 +341,7 @@ def sharpen(img, c, shrink):
 
 def save_jpeg(img, path, q):
     path.parent.mkdir(parents=True, exist_ok=True)
-    clean = Image.frombytes("RGB", img.size, img.convert("RGB").tobytes())
+    clean = Image.frombytes("RGB", img.size, img.convert("RGB").tobytes())  # drops every info/exif/icc/xmp field
     clean.save(path, "JPEG", quality=q, optimize=True, progressive=True, subsampling=0)
 
 
@@ -328,7 +353,7 @@ def export_all(a, stem, out, cfg, ov, rep):
     for p in cfg["platforms"]:
         if p["id"] in skip:
             continue
-        x0, y0, cw, ch = best_crop(a, p["w"] / p["h"], ov.get("focus"), energy)
+        x0, y0, cw, ch = best_crop(a, p["w"] / p["h"], ov.get("focus"), energy, ov.get("region"))
         img = to_img(a[y0:y0 + ch, x0:x0 + cw])
         up = p["w"] / cw
         img = img.resize((p["w"], p["h"]), Image.LANCZOS)
@@ -342,10 +367,13 @@ def export_all(a, stem, out, cfg, ov, rep):
     return rows
 
 
+# ---------------------------------------------------------------- fonts / sheet
+
 _CMAPS = {}
 
 
 def _ttf(fp):
+    """woff/woff2 -> cached ttf (Pillow cannot read woff2); returns (path, set of covered codepoints)."""
     if fp.suffix.lower() in (".woff2", ".woff"):
         cache = Path.home() / ".cache" / "photo_kit" / (fp.stem + ".ttf")
         if not cache.exists():
@@ -358,11 +386,13 @@ def _ttf(fp):
             from fontTools.ttLib import TTFont
             _CMAPS[str(fp)] = set(TTFont(str(fp)).getBestCmap())
         except Exception:
-            _CMAPS[str(fp)] = None
+            _CMAPS[str(fp)] = None  # unknown coverage: assume all
     return fp, _CMAPS[str(fp)]
 
 
 class Fonts:
+    """A font stack: web fonts are often split into subsets (latin / latin-ext), so each character is drawn with
+    the first file that has it."""
     def __init__(self, cfg, size, weight):
         paths = cfg["brand"].get("font") or []
         paths = [paths] if isinstance(paths, str) else paths
@@ -434,6 +464,8 @@ def before_after_sheets(items, out, cfg, prefix=""):
     return paths
 
 
+# ---------------------------------------------------------------- commands
+
 def cmd_process(args):
     cfg = load_config(args.config)
     ovs = json.loads(Path(args.overrides).read_text(encoding="utf-8")) if args.overrides else {}
@@ -441,7 +473,7 @@ def cmd_process(args):
     files = sorted(p for p in src.rglob("*") if p.suffix.lower() in EXTS and "_kit" not in p.parts)
     if args.only:
         keep = set(args.only.split(","))
-        files = [p for p in files if p.stem in keep or f"{p.parent.name}__{p.stem}" in keep]
+        files = [p for p in files if p.stem in keep or f"{p.parent.name}__{p.stem}" in keep]  # name or report stem
     report, manifest, sheet_items = {}, [], []
     for p in files:
         stem = (p.parent.name + "__" + p.stem) if p.parent != src else p.stem
@@ -450,7 +482,7 @@ def cmd_process(args):
         if ov.get("skip"):
             continue
         log = {"source": str(p)}
-        for old in list((out / stem).glob("*.jpg")) + list((out / stem).glob("00_master.*")):
+        for old in list((out / stem).glob("*.jpg")) + list((out / stem).glob("00_master.*")):  # a rerun replaces this photo's exports (cards are kept)
             if not old.name.startswith("card_"):
                 old.unlink()
         with Image.open(p) as _src:
@@ -461,6 +493,7 @@ def cmd_process(args):
         (out / stem).mkdir(parents=True, exist_ok=True)
         Image.frombytes("RGB", master.size, master.tobytes()).save(out / stem / "00_master.png", optimize=False)
         log["master"] = f"{master.width}x{master.height}"
+        # quality signals for ranking candidates: source size, sharpness at a common 1200 px scale, worst upscale
         g = cv2.cvtColor(np.asarray(master.resize((1200, round(1200 * master.height / master.width)) if master.width >= master.height else (round(1200 * master.width / master.height), 1200), Image.LANCZOS)), cv2.COLOR_RGB2GRAY)
         sharp = float(cv2.Laplacian(g, cv2.CV_64F).var())
         log["quality"] = {"source_px": f"{src_w}x{src_h}", "sharpness": round(sharp), "short_edge": min(master.size)}
@@ -468,6 +501,7 @@ def cmd_process(args):
         report[stem] = log
         sheet_items.append({"stem": stem, "before": orig, "after": fixed, "log": log})
         print(f"{stem}: {log.get('verticals')} | {log.get('wb')}")
+    # merge with an earlier run so --only reruns keep the other photos' rows
     done = set(report)
     rp, mp = out / "report.json", out / "manifest.csv"
     if rp.exists():
@@ -490,7 +524,7 @@ def cmd_process(args):
 def recolor_logo(path, color, height):
     im = Image.open(path).convert("RGBA")
     alpha = im.split()[3]
-    if alpha.getextrema() == (255, 255):
+    if alpha.getextrema() == (255, 255):  # no transparency: use darkness as alpha
         alpha = ImageOps.invert(im.convert("L"))
     bbox = alpha.getbbox()
     alpha = alpha.crop(bbox)
@@ -520,9 +554,9 @@ def card(master, spec, fmt, cfg):
     m = round(W * L["margin"])
     canvas = Image.new("RGB", (W, Hh), b["background"])
     logo_path = rel(cfg, b.get("logo"))
-    logo_path = logo_path if logo_path and logo_path.exists() else None
+    logo_path = logo_path if logo_path and logo_path.exists() else None  # no logo: cards render without one
     sw = rel(cfg, b.get("swatch"))
-    if sw and sw.exists():
+    if sw and sw.exists():  # real material swatch as the frame, toned down so the photo leads
         tex = ImageOps.fit(Image.open(sw).convert("RGB"), (W, Hh), Image.LANCZOS)
         canvas = Image.blend(tex, Image.new("RGB", (W, Hh), b["background"]), b.get("swatch_fade", 0.35))
     d = ImageDraw.Draw(canvas)
@@ -530,6 +564,7 @@ def card(master, spec, fmt, cfg):
     photo_box = (m, m, W - m, Hh - band_h - (m if not band_h else round(m * 0.6)))
     pw, ph = photo_box[2] - photo_box[0], photo_box[3] - photo_box[1]
     if spec.get("fit") == "whole":
+        # show the entire photo (nothing cropped away); the frame grows around it instead
         s = min(pw / master.width, ph / master.height)
         nw, nh = round(master.width * s), round(master.height * s)
         photo = master.resize((nw, nh), Image.LANCZOS)
@@ -537,10 +572,11 @@ def card(master, spec, fmt, cfg):
         pw, ph = nw, nh
     else:
         a = np.asarray(master).astype(np.float32) / 255.0
-        x0, y0, cw, ch = best_crop(a, pw / ph, spec.get("focus"), energy_map(a))
+        x0, y0, cw, ch = best_crop(a, pw / ph, spec.get("focus"), energy_map(a), spec.get("region"))
         photo = master.crop((x0, y0, x0 + cw, y0 + ch)).resize((pw, ph), Image.LANCZOS)
     photo = sharpen(photo, cfg["correction"], master.width / max(pw, 1))
     canvas.paste(photo, photo_box[:2])
+    # thin accent rule under the photo: the only ornament
     d.rectangle((photo_box[0], photo_box[3] + 1, photo_box[0] + round(pw * 0.18), photo_box[3] + max(3, round(Hh * 0.004))), fill=b["accent"])
     if band_h:
         y_top = Hh - band_h

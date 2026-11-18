@@ -29,6 +29,7 @@ The notes under each pair are the decisions written to `report.json`. [examples/
 - Straightening phone photos of rooms and furniture in bulk.
 - Cleaning compressed or re-saved JPEGs before publishing.
 - Ranking a photo library by sharpness and resolution so the best candidates surface first.
+- Keeping the subject at the same edge in every size, or cutting clutter out of all of them, with one `region` box per photo.
 - Reusing the same pipeline for any brand by supplying a project-specific config.
 
 ## Best practices
@@ -37,6 +38,7 @@ The notes under each pair are the decisions written to `report.json`. [examples/
 - Use `--only` for reruns so other photos stay untouched.
 - Keep brand assets (logo, fonts, colours) in a project-specific config that deep-merges with `config.default.json`.
 - Run `verify` and do a final human audit before any upload.
+- Never publish `report.json`: it records where the source photos are on your computer. The images themselves are clean.
 - Prefer the skill on a smaller model (`haiku`); the script does the pixel work.
 - Never change the product itself (no recolouring, no AI fill, no defect removal). Cropping clutter is fine.
 - Card headlines must come only from approved copy.

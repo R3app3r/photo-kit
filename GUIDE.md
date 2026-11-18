@@ -9,24 +9,25 @@ Photo pipeline for ads and social posts · deterministic batch processing · reu
 
 | Path | What |
 |---|---|
-| `~/.claude/skills/photo-kit/SKILL.md` | Instructions Claude follows (recommended model: haiku) |
+| `~/.claude/skills/photo-kit/SKILL.md` | Instructions Claude follows (runs on a small model: `model: haiku`) |
 | `…/scripts/photo_kit.py` | The tool: `process`, `cards`, `verify` |
 | `…/config.default.json` | All defaults (sizes, correction strengths, card layout) |
 | `…/GUIDE.md` | This guide |
+| `…/examples/` | A review sheet plus the config, overrides and cards files that made it |
 | project config JSON | Brand-specific overrides (logo, fonts, colours, url), deep-merged with defaults |
-| `~/.cache/photo_kit/` | Fonts converted from woff2 to ttf (created automatically) |
+| `~/.cache/photo_kit/` | Fonts converted from woff2 to ttf (made automatically) |
 
-A skill is picked up when a Claude Code session starts. The script itself works from any terminal.
+A skill is picked up when a Claude Code session starts: open a new session to call it as `/photo-kit` or have Claude use it automatically. The script itself works any time from any terminal.
 
 ## 2. Dependencies
 
-| Package | Used for |
-|---|---|
-| Python 3.10+ | runs everything |
-| Pillow 10.1+ | load/save, colour profiles, resize, unsharp mask, drawing cards |
-| numpy | pixel maths (white balance, levels, vibrance) |
-| opencv-python-headless | line detection, perspective warp, denoising, Sobel/Laplacian |
-| fontTools + brotli | convert web fonts (woff2) to ttf; read font coverage |
+| Package | Tested version | Used for |
+|---|---|---|
+| Python | 3.14 (3.10+ fine) | runs everything |
+| Pillow | 12.3 (10.1+ needed) | load/save, colour profiles (ImageCms), resize (Lanczos), unsharp mask, drawing cards |
+| numpy | 2.5 | pixel maths (white balance, levels, vibrance) |
+| opencv-python-headless | 5.0 | line detection (Canny + Hough), perspective warp, denoising, Sobel/Laplacian |
+| fontTools + brotli | 4.67 / 1.2 | convert web fonts (woff2) to ttf; read which characters a font covers |
 
 ```
 python -m pip install -r requirements.txt
@@ -34,29 +35,29 @@ python -m pip install -r requirements.txt
 
 ## 3. Use cases
 
-- Google Ads image assets (1.91:1, 1:1, 4:5) from real job photos (plain: no logos, text or frames).
+- Google Ads image assets (1.91:1, 1:1, 4:5) from real job photos, plain (Google forbids logos, text and frames on them).
 - Business Profile post photos (4:3), light correction only.
 - LinkedIn feed photos (4:5, 1:1, 1.91:1) and branded LinkedIn cards with a headline.
 - Straightening phone shots of rooms and furniture (converging verticals) in bulk.
-- Cleaning compressed or re-saved JPEGs before publishing.
-- Ranking a photo library by sharpness and resolution.
-- Any brand: supply a project config with logo, fonts, and colours.
+- Cleaning chat-app or re-saved JPEGs (compression blocks) before publishing.
+- Ranking a photo library: the report scores sharpness and resolution so the best candidates surface first.
+- Any brand: supply a project config with logo, fonts and colours.
 
 ## 4. Workflow
 
-1. **Collect** originals into a folder (sub-folders become name prefixes). Prefer original files over chat-app copies.
+1. **Collect** originals into a folder (sub-folders become name prefixes, e.g. `in/kitchen/photo-3.jpg` → `kitchen__photo-3`). Ask for original files, not chat-app copies.
 2. **Process**: `python photo_kit.py process IN OUT --config <project config>`
 3. **Review text first**: console summary, `report.json`, `manifest.csv` flags. Then look at `_review/before_after_NN.jpg`.
-4. **Fix by overrides**: write `OUT/overrides.json`, rerun only those photos with `--only stem1,stem2`.
+4. **Fix by overrides**: write `OUT/overrides.json`, rerun only those photos with `--only stem1,stem2` (the other photos' rows are kept).
 5. **Cards**: write `cards.json` with approved headlines; `python photo_kit.py cards OUT cards.json --config …`
-6. **Verify**: `python photo_kit.py verify OUT` must say `clean`.
-7. **Human audit** of every file, then upload.
+6. **Verify**: `python photo_kit.py verify OUT` must say `clean` (no Exif, XMP, ICC or C2PA left).
+7. **Human audit** of every file, then upload. Never publish `report.json`: it records where the source photos are.
 
 ## 5. Commands
 
 | Command | Arguments |
 |---|---|
-| `process IN OUT` | `--config` project JSON · `--overrides` per-photo JSON · `--only` comma-separated stems |
+| `process IN OUT` | `--config` project JSON · `--overrides` per-photo JSON · `--only` comma-separated file names or stems |
 | `cards OUT CARDS.json` | `--config`. Reads `OUT/<stem>/00_master.png` |
 | `verify OUT` | exit code 1 if any file still carries metadata |
 
@@ -69,12 +70,12 @@ python -m pip install -r requirements.txt
 | `gads-square_1200x1200.jpg` | 1:1 | Google Ads image asset |
 | `gads-portrait_960x1200.jpg` | 4:5 | Google Ads image asset |
 | `gbp-post_1200x900.jpg` | 4:3 | Google Business Profile post |
-| `li-portrait_1080x1350.jpg` | 4:5 | LinkedIn feed |
+| `li-portrait_1080x1350.jpg` | 4:5 | LinkedIn feed (largest on mobile) |
 | `li-square_1200x1200.jpg` | 1:1 | LinkedIn feed |
 | `li-landscape_1200x627.jpg` | 1.91:1 | LinkedIn feed / link image |
-| `card_<id>_<format>_WxH.jpg` | see card formats | branded card |
+| `card_<id>_<format>_WxH.jpg` | see card formats | branded LinkedIn card (Business Profile card only on request) |
 
-Plus in `OUT/`: `manifest.csv`, `report.json`, `_review/before_after_NN.jpg`.
+Plus in `OUT/`: `manifest.csv` (file, platform, size, crop box, flag), `report.json` (every decision), `_review/before_after_NN.jpg` (4 photos per sheet; reruns write `rerun_before_after_NN.jpg`).
 
 | Flag | Meaning |
 |---|---|
@@ -84,75 +85,102 @@ Plus in `OUT/`: `manifest.csv`, `report.json`, `_review/before_after_NN.jpg`.
 
 ## 7. Processing order (per photo)
 
-1. Rotate by Exif, convert any embedded colour profile to sRGB, shrink to `master_long_edge`.
+1. Rotate by Exif, convert any embedded colour profile (phones: Display P3) to sRGB, shrink to `master_long_edge`.
 2. Optional manual rotation (override).
-3. **Denoise**: measure noise, remove JPEG blocks/grain only when present.
-4. **Verticals**: find near-vertical lines, compute vanishing point, warp, crop, re-measure; revert if not straighter.
-5. **White balance** from bright near-neutral pixels, gains capped.
-6. **Levels**: percentile black/white points with a capped stretch, then mild midtone gamma.
-7. **Vibrance**: boosts low-saturation colours most.
-8. Per platform: best crop → Lanczos resize → brightness-only sharpening scaled to the resize → JPEG.
+3. **Denoise**: measure noise, remove JPEG blocks and grain only when they are there.
+4. **Verticals**: find near-vertical lines, compute their vanishing point, warp so they become vertical, crop to the valid area, re-measure; revert if not straighter.
+5. **White balance** from bright near-neutral pixels, gains capped, never brighter than before.
+6. **Levels**: percentile black/white points with a capped stretch, then a mild midtone gamma.
+7. **Clarity** (off by default): local contrast on lightness only.
+8. **Vibrance**: boosts low-saturation colours most.
+9. Per platform: best crop (most detail, centre-weighted, or your focus point and region) → Lanczos resize → brightness-only sharpening scaled to the resize → JPEG.
 
 ## 8. Config reference
 
-A project config lists only what differs from `config.default.json` (deep-merged).
+`config.default.json`; a project config lists only what differs (deep-merged).
 
 ### Top level
 
 | Key | Default | Meaning |
 |---|---|---|
-| `master_long_edge` | 3000 | masters are shrunk to this |
-| `jpeg_quality` | 95 | exports and cards |
+| `master_long_edge` | 3000 | masters are shrunk to this; enough for every 1200 px output |
+| `jpeg_quality` | 95 | exports and cards (4:4:4 chroma, progressive); review sheets use 85 |
 | `max_upscale` | 1.25 | above this an export is flagged TOO SMALL |
-| `platforms[]` | 7 entries | `id`, `label`, `w`, `h` |
+| `platforms[]` | 7 entries | `id`, `label`, `w`, `h` (section 6). Add or remove sizes here. |
 
-### `correction` (selected keys)
+### `correction`
 
 | Key | Default | Meaning |
 |---|---|---|
+| `denoise_k` / `denoise_max` | 0.9 / 5 | strength = measured noise × k, capped; below 1 it is skipped |
 | `verticals` | true | straighten converging verticals |
 | `verticals_strength` | 0.9 | 1 = fully vertical; 0.9 looks more natural |
-| `verticals_max_deg` | 13 | refuse corrections that need more |
+| `verticals_max_deg` | 13 | refuse corrections that need more (wide-angle, wrong lines) |
+| `verticals_search_deg` | 20 | lines within this angle of vertical are candidates |
+| `verticals_min_line` | 0.12 | minimum line length as a share of the short edge |
+| `verticals_min_lines` | 4 | fewer lines → skip |
 | `wb_strength` | 0.8 | how much of the measured cast to remove |
-| `vibrance` | 0.15 | 0 = off; higher values boost low-saturation colours |
-| `sharpen` | radius 0.9, percent 80, threshold 3 | scaled by resize factor |
+| `wb_max_gain` | 0.12 | max ±12 % per channel |
+| `wb_max_chroma` | 0.10 | a pixel counts as neutral below this colourfulness |
+| `wb_min_share` | 0.02 | need at least 2 % neutral pixels, else skip |
+| `wb_luma_from_pct` | 55 | only pixels brighter than this percentile are sampled |
+| `levels_clip_low` / `levels_clip_high` | 0.3 / 99.7 | percentiles used as black / white points |
+| `levels_max_black` | 0.12 | black point never above this |
+| `levels_min_white` | 0.80 | white point never below this (protects dim photos) |
+| `levels_max_scale` | 1.35 | maximum contrast stretch |
+| `levels_target_median` | 0.5 | midtone target |
+| `levels_gamma_range` | [0.85, 1.15] | midtone change limits |
+| `clarity` | 0 | 0 = off; 0.3–0.5 gives local contrast to a flat photo |
+| `vibrance` | 0.15 | 0 = off; above ~0.25 wood and skin turn orange |
+| `sharpen` | radius 0.9, percent 80, threshold 3 | full strength after a ≥1.5× downscale; ×0.8 radius / ×0.7 amount at 1–1.5×; ×0.7 / ×0.35 when enlarged |
 
 ### `brand`
 
 | Key | Meaning |
 |---|---|
 | `logo` | PNG with transparency (recoloured automatically); optional |
-| `font` | one path or a list of subset files |
-| `swatch` / `swatch_fade` | optional material photo as card background |
+| `font` | one path or a list; list every subset file (e.g. latin + latin-ext woff2) |
+| `swatch` / `swatch_fade` | optional real material photo as card background, faded toward `background` by 0.35 |
 | `primary` / `on_primary` | band colour / text and logo on it |
-| `accent` / `accent_light` | thin rule / subline colour |
+| `accent` / `accent_light` | thin rule under the photo / subline colour |
 | `background` | card frame colour |
 | `url` | default subline |
+
+### `card_formats`
+
+| Format | Size | margin · band · logo · text (fractions) |
+|---|---|---|
+| `li-portrait-card` | 1080×1350 | 0.06 · 0.16 · 0.34 · 0.20 |
+| `li-square-card` | 1200×1200 | 0.055 · 0.17 · 0.34 · 0.19 |
+| `gbp-card` | 1200×900 | 0.045 · no band (small logo in the frame) |
+
+`margin` = share of width around the photo; `band` = share of height for the colour band; `logo` / `text` = share of the band height.
 
 ## 9. Per-photo overrides (`OUT/overrides.json`)
 
 ```json
-{ "photo-stem": {"exclude": ["gads-square"]},
-  "another": {"verticals": false},
-  "third": {"focus": [0.5, 0.35]},
-  "fourth": {"correction": {"verticals_max_deg": 15}, "vibrance": 0.08} }
+{ "kitchen__photo-8": {"exclude": ["gads-square", "gads-portrait"]},
+  "team": {"verticals": false},
+  "attic": {"region": [0, 0.1, 0.947, 1], "focus": [0.47, 0.1]},
+  "kitchen-2": {"correction": {"verticals_max_deg": 15}, "vibrance": 0.08} }
 ```
 
 | Key | Effect |
 |---|---|
 | `skip` | true: ignore this photo |
 | `exclude` | list of platform ids not to export |
-| `focus` | [x, y] 0–1 of the master: crops centre on it |
-| `rotate` | degrees, + = clockwise |
+| `focus` | [x, y] 0–1 of the master: crops centre on it, so each ratio lands at a different edge |
+| `region` | [x0, y0, x1, y1] 0–1 of the master: every crop stays inside this box. With `focus` on the box's edge, all ratios hold that edge |
+| `rotate` | degrees, + = clockwise, before everything else |
 | `verticals` | false: no straightening |
-| `wb` | false: no white balance |
+| `wb` | false: no white balance (fog, snow, deliberate colour mood) |
 | `vibrance` | number replacing the default |
 | `correction` | any key of `correction` for this photo only |
 
 ## 10. Cards (`cards.json`)
 
 ```json
-[ {"id": "example", "source": "photo-stem",
+[ {"id": "example", "source": "kitchen__photo-9",
    "headline": "Approved headline here",
    "subline": "example.com",
    "formats": ["li-portrait-card", "li-square-card"], "fit": "whole"} ]
@@ -162,19 +190,44 @@ A project config lists only what differs from `config.default.json` (deep-merged
 |---|---|
 | `id` | part of the file name |
 | `source` | a stem from `process` |
-| `headline` | approved copy only; ~45 characters max |
+| `headline` | approved copy only; shrinks until it fits two lines (min 14 px); ~45 characters max |
 | `subline` | small line under it (default: brand url) |
-| `formats` | card formats to render |
-| `fit` | `"whole"`: show the entire photo |
-| `focus` | [x, y]: steer the crop |
+| `formats` | card formats to render (default: all) |
+| `fit` | `"whole"`: show the entire photo, the frame grows around it (best for portrait photos on portrait cards) |
+| `focus` | [x, y]: steer the crop instead |
+| `region` | [x0, y0, x1, y1]: keep the crop inside this box |
 
-## 11. Rules that never change
+## 11. Constants inside the script (change only with a test batch)
 
-- Google Ads images: plain exports only (no logo, text, frame, border).
-- Business Profile: light correction only; plain export by default.
+| Where | Value |
+|---|---|
+| Input types | .jpg .jpeg .png .webp .tif .tiff; folders named `_kit` are skipped |
+| Line detection | work copy 1000 px long edge · Gaussian blur 5×5 · Canny 40/120 · Hough: 1 px, 0.5°, threshold 60, max gap 8 px |
+| Vanishing point | length-weighted least squares (SVD); treated as parallel beyond 1e6 px; skipped if inside 0.5× image height |
+| Straightening limits | Lanczos warp, reflective border; skip if the crop would lose more than 20 %; revert if mean lean does not drop |
+| Noise estimate | median absolute Laplacian ÷ 0.6745 ÷ 2; non-local means template 5, search 15, colour strength 0.8× |
+| Smart crop | edge energy (Sobel) on a 400 px copy, blur σ 6, centre weight exp(−d²/0.18), weight 0.5 + centre |
+| Quality score | Laplacian variance on a 1200 px copy (higher = more detail), plus source size and short edge |
+| Review sheet | row height 420 px, 4 photos per sheet, notes wrap to 3 lines |
+| Cards | accent rule = 18 % of the photo width, ≥ 3 px tall; line height 1.18; subline 0.62× headline |
+| Metadata check | no exif / icc / xmp / photoshop / comment fields; no "Exif", XMP, "c2pa", "jumb" bytes |
+
+## 12. Rules that never change
+
+- Google Ads images: plain exports only (no logo, text, frame, border); the logo is its own asset.
+- Business Profile: light correction only; plain `gbp-post` by default.
 - Never change the product: no recolouring, no added texture, no defect removal, no AI fill. Cropping clutter is fine.
 - Only the organisation's own photos; no client faces or house numbers; nothing with a third-party photographer credit.
 - Card headlines only from approved copy. Originals are never overwritten.
+
+## 13. Test results
+
+| Batch | Result |
+|---|---|
+| 8 interior photos | 7 sizes each in ~15 s; verticals fixed on 6 (e.g. 4.1° → 0.2°, 7.3° → 0.6°); a panorama and a photo of people correctly left alone |
+| Quality fix (v1 → v2) | v1 looked fuzzy and ragged (sharpening amplified JPEG blocks). v2: noise-adaptive denoise, Lanczos warp, brightness-only sharpening scaled to the resize, JPEG 95, PNG masters → clean surfaces and edges, files 20–40 % larger (still far under 5 MB) |
+| 47 candidates | ~3 min; ranked per topic by quality score; chat-app copies and narrow crops flagged TOO SMALL for square and portrait |
+| 2 casual phone photos | see `examples/`: clear gain on a flat daylight shot; fog and snow needed `{"wb": false}` |
 
 ---
 
