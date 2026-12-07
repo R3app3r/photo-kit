@@ -1,6 +1,6 @@
 {
   "name": "photo-kit",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Batch-prepare real photos for ads, social posts and websites: colour and vertical correction, every platform size, AVIF/WebP site image sets, metadata stripped, review sheets and branded cards. Deterministic Python script; the model only reviews reports.",
   "author": {
     "name": "Marton Rozsas",

@@ -69,6 +69,7 @@ In Claude Code, ask for example: *"Use photo-kit to prepare the photos in ./shoo
 Or run the script yourself:
 
 ```bash
+python ~/.claude/skills/photo-kit/scripts/photo_kit.py doctor                        # check the setup first
 python ~/.claude/skills/photo-kit/scripts/photo_kit.py process ./shoot ./shoot-out
 python ~/.claude/skills/photo-kit/scripts/photo_kit.py process ./shoot ./shoot-out --profile web   # website images
 python ~/.claude/skills/photo-kit/scripts/photo_kit.py verify ./shoot-out
@@ -76,7 +77,7 @@ python ~/.claude/skills/photo-kit/scripts/photo_kit.py verify ./shoot-out
 
 Add `--config my-brand.json` (logo, fonts, colours, url) for branded cards. [GUIDE.md](GUIDE.md) is the full reference: commands, config keys, overrides and card format.
 
-Tests: `python -m unittest discover -s tests` (synthetic images, about 30 s; CI runs them on Python 3.10 to 3.14, Linux and Windows). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Tests: `python -m unittest discover -s tests` (synthetic images, about 30 s; CI runs them on Python 3.10 to 3.14, Linux and Windows). Changes are listed in [CHANGELOG.md](CHANGELOG.md). Trigger evals for the skill description: [evals/README.md](evals/README.md).
 
 ## Author
 Marton Rozsas · marton.rozsas@gmail.com  

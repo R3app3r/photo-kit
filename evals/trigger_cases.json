@@ -1,0 +1,19 @@
+{
+  "skill": "photo-kit",
+  "_note": "Positive prompts must load the skill; negative ones must not. owner names what should handle a negative prompt instead. Run: python .github/scripts/trigger_eval.py",
+  "positive": [
+    {"prompt": "Straighten these project photos and export the Google Ads sizes."},
+    {"prompt": "Prepare the kitchen photos in photos/in for a LinkedIn post."},
+    {"prompt": "Fix the colour cast on these photos and make Business Profile versions."},
+    {"prompt": "Export these site photos as AVIF and WebP in several widths with srcset strings."},
+    {"prompt": "Turn this project photo into a branded LinkedIn card with our logo."},
+    {"prompt": "The verticals lean in these interior shots; correct them and make ad crops."}
+  ],
+  "negative": [
+    {"prompt": "Generate an image of a modern kitchen.", "owner": "an image generator"},
+    {"prompt": "Write a LinkedIn post announcing our new project.", "owner": "none (text only)"},
+    {"prompt": "Compress logo.svg.", "owner": "none (a vector file)"},
+    {"prompt": "Draw a diagram of our deployment pipeline.", "owner": "none"},
+    {"prompt": "Which photo of these three should lead the portfolio page?", "owner": "none (an opinion)"}
+  ]
+}

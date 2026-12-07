@@ -5,7 +5,7 @@ model: haiku
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # photo-kit
@@ -27,7 +27,11 @@ Do not edit images any other way. Do not rewrite the script unless a check below
 python <skill-folder>/scripts/photo_kit.py process IN_DIR OUT_DIR --config <project config> [--overrides OUT_DIR/overrides.json] [--only stem1,stem2] [--profile platforms|web|platforms,web]
 python <skill-folder>/scripts/photo_kit.py cards OUT_DIR cards.json --config <project config>
 python <skill-folder>/scripts/photo_kit.py verify OUT_DIR
+python <skill-folder>/scripts/photo_kit.py doctor [--config <project config>]
 ```
+Run `doctor` first on a new machine or project: it reports problems (exit 1) and warnings, such as no AVIF
+support, a missing brand file, or platform sizes last checked more than 6 months ago. Add `--json` to any command
+for one JSON summary instead of the progress lines. Exit codes: 0 ok, 1 problems found, 2 bad arguments or config.
 Output: `OUT_DIR/<stem>/00_master.png` (lossless), `<platform>_<w>x<h>.jpg`, `card_<id>_<format>_<w>x<h>.jpg`;
 `manifest.csv` (file, platform, size, crop, flag), `report.json` (every decision), `_review/before_after_NN.jpg`.
 `--profile web` (website images instead of the platform sizes; `platforms,web` for both) writes

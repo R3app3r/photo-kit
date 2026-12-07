@@ -1,5 +1,6 @@
 {
-  "_doc": "Defaults for photo_kit.py. A project config only lists what differs (deep-merged). Platform sizes as of 2026-10; check the upload screens if a platform changes them.",
+  "_doc": "Defaults for photo_kit.py. A project config only lists what differs (deep-merged). platforms_checked is the month the platform sizes were last compared with the upload screens; doctor warns when it is more than 6 months old.",
+  "platforms_checked": "2026-10",
   "master_long_edge": 3000,
   "jpeg_quality": 95,
   "max_upscale": 1.25,

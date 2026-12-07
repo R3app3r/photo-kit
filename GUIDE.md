@@ -10,7 +10,7 @@ Photo pipeline for ads, social posts and website images · deterministic batch p
 | Path | What |
 |---|---|
 | `~/.claude/skills/photo-kit/SKILL.md` | Instructions Claude follows (runs on a small model: `model: haiku`) |
-| `…/scripts/photo_kit.py` | The tool: `process`, `cards`, `verify` |
+| `…/scripts/photo_kit.py` | The tool: `process`, `cards`, `verify`, `doctor` |
 | `…/config.default.json` | All defaults (sizes, correction strengths, card layout) |
 | `…/GUIDE.md` | This guide |
 | `…/examples/` | A review sheet plus the config, overrides and cards files that made it |
@@ -62,7 +62,11 @@ python -m pip install -r requirements.txt
 | `process IN OUT` | `--config` project JSON · `--overrides` per-photo JSON · `--only` comma-separated file names or stems · `--profile` `platforms` (default), `web` or `platforms,web` |
 | `cards OUT CARDS.json` | `--config`. Reads `OUT/<stem>/00_master.png` |
 | `verify OUT` | exit code 1 if any file still carries metadata, or a web file is missing, has another size than `web-manifest.json` says, or is over its byte budget |
+| `doctor` | `--config`. Python and library versions, AVIF and WebP support, brand files, and the age of `platforms_checked`. Problems exit 1; warnings (no AVIF, a missing brand file, sizes checked more than 6 months ago) do not |
+| `--json` | on any command: one JSON summary on stdout instead of the progress lines (`process`: photos, exports, flagged files, sheets; `cards`: cards made, missing masters; `verify`: metadata and web problems; `doctor`: versions, problems, warnings) |
 | `--version` | prints the script version |
+
+Exit codes: 0 ok, 1 problems found (`verify` findings, `cards` with a missing master, `doctor` problems), 2 bad arguments, config or overrides.
 
 ## 6. What comes out
 
@@ -128,6 +132,7 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 
 | Key | Default | Meaning |
 |---|---|---|
+| `platforms_checked` | "2026-10" | month (YYYY-MM) the `platforms` sizes were last compared with the upload screens; `doctor` warns after 6 months. Update it when you check |
 | `master_long_edge` | 3000 | masters are shrunk to this; enough for every 1200 px output |
 | `jpeg_quality` | 95 | exports and cards (4:4:4 chroma, progressive); review sheets use 85 |
 | `max_upscale` | 1.25 | above this an export is flagged TOO SMALL |

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- `doctor`: Python and library versions, AVIF and WebP support, brand files and the age of the platform sizes. Problems exit 1; warnings (no AVIF, a missing brand file, sizes checked more than 6 months ago) do not.
+- `platforms_checked` in the config: the month the platform sizes were last compared with the upload screens (2026-10 for the defaults).
+- `--json` on every command prints one JSON summary instead of the progress lines. Exit codes are the same everywhere: 0 ok, 1 problems found (`verify` findings, `cards` with a missing master, `doctor` problems), 2 bad arguments, config or overrides (an unreadable config used to end in a traceback).
+- Trigger evals for the skill description (`evals/`, run with `.github/scripts/trigger_eval.py`; not part of CI because it calls the model).
+
 ## 1.2.0
 
 - Website images: `process --profile web` writes each photo in several widths (default 480, 800, 1200, 1600; never upscaled) as AVIF and WebP plus one fallback JPEG, into `<stem>/web/`, and `web-manifest.json` with `srcset` strings per format, `src`, `sizes`, `width`, `height` and every file's bytes. Config group `web` (widths, formats, fallback, quality, ratio, sizes, url_prefix, max_bytes); per-photo `web_ratio` override. `--profile platforms,web` runs both; a run of one profile keeps the other's files.

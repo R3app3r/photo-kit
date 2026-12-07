@@ -310,6 +310,56 @@ class Process(TempDir):
                 self.assertEqual(im.size, (spec["w"], spec["h"]))
         self.assertEqual(run("verify", self.out)[0], 0)
 
+    def test_json_summaries(self):
+        code, text = run("process", self.src, self.out, "--config", self.config(), "--only", "kitchen", "--json")
+        self.assertEqual(code, 0)
+        s = json.loads(text)   # nothing but the JSON on stdout
+        self.assertEqual((s["command"], s["photos"], s["processed"]), ("process", 3, ["kitchen"]))
+        self.assertEqual(s["exports"], 3 * len(CFG["platforms"]))
+        code, text = run("verify", self.out, "--json")
+        self.assertEqual((code, json.loads(text)["clean"]), (0, True))
+        save_with_metadata(scene(200, 150), self.out / "kitchen" / "leaked.jpg")
+        code, text = run("verify", self.out, "--json")
+        v = json.loads(text)
+        self.assertEqual((code, v["clean"], len(v["metadata"])), (1, False, 1))
+        cards = self.tmp / "cards.json"
+        cards.write_text(json.dumps([{"id": "x", "source": "nothing-here"}]), encoding="utf-8")
+        code, text = run("cards", self.out, cards, "--config", self.config(), "--json")
+        self.assertEqual((code, json.loads(text)["cards"]), (1, []))
+
+
+class Doctor(TempDir):
+    def doctor(self, *extra):
+        code, text = run("doctor", "--json", *extra)
+        return code, json.loads(text) if text.strip() else {}
+
+    def test_setup_is_reported(self):
+        code, d = self.doctor("--today", "2026-11-15")
+        self.assertEqual(code, 0)
+        self.assertEqual(d["problems"], [])
+        self.assertTrue(d["webp"])
+        self.assertEqual(d["platforms_checked"], CFG["platforms_checked"])
+        self.assertFalse([w for w in d["warnings"] if "platform sizes" in w])
+
+    def test_old_platform_sizes_warn(self):
+        cfg = self.tmp / "cfg.json"
+        cfg.write_text(json.dumps({"platforms_checked": "2026-01"}), encoding="utf-8")
+        code, d = self.doctor("--config", cfg, "--today", "2026-12-07")
+        self.assertEqual(code, 0)   # a warning, not a problem
+        self.assertTrue(any("last checked 2026-01 (11 months ago)" in w for w in d["warnings"]))
+
+    def test_missing_brand_file_and_bad_config(self):
+        cfg = self.tmp / "cfg.json"
+        cfg.write_text(json.dumps({"brand": {"logo": "nope/logo.png"}}), encoding="utf-8")
+        code, d = self.doctor("--config", cfg)
+        self.assertTrue(any(w.startswith("brand.logo not found") for w in d["warnings"]))
+        bad = self.tmp / "bad.json"
+        bad.write_text("{not json", encoding="utf-8")
+        self.assertEqual(run("doctor", "--config", bad)[0], 2)
+        cfg.write_text(json.dumps({"platforms_checked": "October"}), encoding="utf-8")
+        code, d = self.doctor("--config", cfg)
+        self.assertEqual(code, 1)
+
 
 class WebProfile(TempDir):
     def setUp(self):

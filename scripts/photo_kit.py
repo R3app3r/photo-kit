@@ -8,19 +8,24 @@ small model) only reads the report and the sheets and edits overrides.json, neve
                                              [--profile platforms|web|platforms,web]
   python photo_kit.py cards OUT_DIR CARDS.json [--config cfg.json]      (uses OUT_DIR/<stem>/00_master.png)
   python photo_kit.py verify OUT_DIR       (no metadata left; web files match web-manifest.json and its byte budget)
+  python photo_kit.py doctor [--config cfg.json]   (libraries, AVIF/WebP support, brand files, platform-size age)
+
+Every command takes --json: the progress lines are dropped and one JSON summary is printed instead.
+Exit codes: 0 ok, 1 problems found (verify: metadata or web file problems; cards: missing masters;
+doctor: a problem, not a warning), 2 bad arguments or an unreadable config.
 
 Profiles: platforms (default) = the ad and social sizes in `platforms`; web = site images in `web` (several widths,
 AVIF and WebP plus a JPEG fallback, web-manifest.json with srcset strings).
 Requires: Pillow (11.2+ for AVIF), numpy, opencv-python-headless; fontTools + brotli only for woff2 fonts.
 """
-import argparse, csv, json, math, os, sys
+import argparse, contextlib, csv, datetime, io, json, math, os, platform, sys
 from pathlib import Path
 
 import numpy as np
 import cv2
 from PIL import Image, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 HERE = Path(__file__).resolve().parent  # <skill-folder>/scripts
 DEFAULTS = HERE.parent / "config.default.json"
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
@@ -38,11 +43,20 @@ def deep_merge(a, b):
     return out
 
 
+def usage_error(msg):
+    """Bad arguments, config or overrides: message on stderr, exit code 2."""
+    sys.stderr.write(f"error: {msg}\n")
+    sys.exit(2)
+
+
 def load_config(path):
     cfg = json.loads(DEFAULTS.read_text(encoding="utf-8"))
     if path:
         p = Path(path)
-        cfg = deep_merge(cfg, json.loads(p.read_text(encoding="utf-8")))
+        try:
+            cfg = deep_merge(cfg, json.loads(p.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            usage_error(f"cannot read the config {p}: {e}")
         cfg["_base"] = str(p.parent)   # relative brand paths resolve against the project config
     else:
         cfg["_base"] = str(Path.cwd())
@@ -303,7 +317,7 @@ def best_crop(a, ratio, focus=None, energy=None, region=None):
     rx0, ry0, rx1, ry1 = 0, 0, w, h
     if region:
         if len(region) != 4 or not 0 <= region[0] < region[2] <= 1 or not 0 <= region[1] < region[3] <= 1:
-            raise SystemExit(f"region must be [x0, y0, x1, y1] with 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1, got {region}")
+            usage_error(f"region must be [x0, y0, x1, y1] with 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1, got {region}")
         rx0, ry0, rx1, ry1 = round(region[0] * w), round(region[1] * h), round(region[2] * w), round(region[3] * h)
     rw, rh = rx1 - rx0, ry1 - ry0
     if rw / rh > ratio:
@@ -356,7 +370,7 @@ def save_image(img, path, fmt, q):
     elif fmt == "avif":
         clean.save(path, "AVIF", quality=q, max_threads=1)  # one thread: same input, same bytes
     else:
-        raise SystemExit(f"unknown image format '{fmt}' (use avif, webp or jpeg)")
+        usage_error(f"unknown image format '{fmt}' (use avif, webp or jpeg)")
 
 
 def save_jpeg(img, path, q):
@@ -531,7 +545,7 @@ def parse_profiles(value):
     profiles = [p.strip() for p in (value or "platforms").split(",") if p.strip()]
     bad = [p for p in profiles if p not in PROFILES]
     if bad or not profiles:
-        raise SystemExit(f"--profile must be {', '.join(PROFILES)} or both comma-separated, got '{value}'")
+        usage_error(f"--profile must be {', '.join(PROFILES)} or both comma-separated, got '{value}'")
     return profiles
 
 
@@ -611,6 +625,10 @@ def cmd_process(args):
     print(f"\n{len(report)} photos, {counts}, {len(flags)} flagged; sheets: {[str(s) for s in sheets]}")
     for m in flags:
         print("  FLAG", m["file"], m["flag"])
+    return {"command": "process", "photos": len(report), "processed": sorted(done), "profiles": profiles,
+            "exports": len(manifest), "web_files": len(web_files),
+            "flagged": [{"file": m["file"], "flag": m["flag"]} for m in flags],
+            "sheets": [str(s) for s in sheets], "report": str(rp)}, 0
 
 
 def recolor_logo(path, color, height):
@@ -704,9 +722,11 @@ def cmd_cards(args):
     cfg = load_config(args.config)
     out = Path(args.output)
     specs = json.loads(Path(args.cards).read_text(encoding="utf-8"))
+    made, missing = [], []
     for spec in specs:
         mp = out / spec["source"] / "00_master.png"
         if not mp.exists():
+            missing.append(str(mp))
             print("missing master (run process first):", mp); continue
         master = Image.open(mp).convert("RGB")
         for fmt in spec.get("formats", list(cfg["card_formats"])):
@@ -714,12 +734,17 @@ def cmd_cards(args):
             L = cfg["card_formats"][fmt]
             p = out / spec["source"] / f"card_{spec.get('id', 'x')}_{fmt}_{L['w']}x{L['h']}.jpg"
             save_jpeg(img, p, cfg["jpeg_quality"])
+            made.append(str(p))
             print("card:", p)
+    return {"command": "cards", "cards": made, "missing_masters": missing}, (1 if missing else 0)
 
 
 def cmd_verify(args):
     out = Path(args.output)
-    bad = problems = 0
+    if not out.is_dir():
+        print("verify: not a folder:", out)
+        return {"command": "verify", "error": f"not a folder: {out}"}, 2
+    metadata, unreadable, web = [], [], []
     files = sorted(p for ext in ("*.jpg", "*.png", "*.webp", "*.avif") for p in out.rglob(ext))
     for p in files:
         raw = p.read_bytes()
@@ -728,32 +753,90 @@ def cmd_verify(args):
                 info = dict(im.info)
         except Exception as e:  # e.g. AVIF on a Pillow build without it: the byte scan below still runs
             info = {}
+            unreadable.append(str(p))
             print("UNREADABLE", p, type(e).__name__)
         leaks = [k for k in ("exif", "icc_profile", "xmp", "photoshop", "comment", "XML:com.adobe.xmp") if info.get(k)]
-        leaks += [t for t in (b"Exif\x00", b"http://ns.adobe.com/xap", b"c2pa", b"jumb") if t in raw]
+        leaks += [t.decode("latin-1") for t in (b"Exif\x00", b"http://ns.adobe.com/xap", b"c2pa", b"jumb") if t in raw]
         if leaks:
-            bad += 1; print("METADATA", p, leaks)
+            metadata.append({"file": str(p), "found": leaks}); print("METADATA", p, leaks)
     wp = out / WEB_MANIFEST
     if wp.exists():  # web files: present, the size the manifest says, within the byte budget
         for stem, entry in json.loads(wp.read_text(encoding="utf-8")).get("images", {}).items():
             for f in entry["files"]:
                 p = out / f["file"]
                 if not p.exists():
-                    problems += 1; print("MISSING", p); continue
+                    web.append({"file": str(p), "problem": "missing"}); print("MISSING", p); continue
                 try:
                     with Image.open(p) as im:
                         size = im.size
                 except Exception:
                     size = None
                 if size and size != (f["width"], f["height"]):
-                    problems += 1; print("SIZE", p, f"{size[0]}x{size[1]} != {f['width']}x{f['height']}")
+                    why = f"{size[0]}x{size[1]} != {f['width']}x{f['height']}"
+                    web.append({"file": str(p), "problem": "size " + why}); print("SIZE", p, why)
                 nbytes = p.stat().st_size
                 if f.get("max_bytes") and nbytes > f["max_bytes"]:
-                    problems += 1; print("OVER BUDGET", p, f"{nbytes} > {f['max_bytes']} bytes")
-    msg = [f"{bad} files with metadata"] if bad else []
-    msg += [f"{problems} web file problems"] if problems else []
+                    why = f"{nbytes} > {f['max_bytes']} bytes"
+                    web.append({"file": str(p), "problem": "over budget " + why}); print("OVER BUDGET", p, why)
+    msg = [f"{len(metadata)} files with metadata"] if metadata else []
+    msg += [f"{len(web)} web file problems"] if web else []
     print("verify:", "; ".join(msg) if msg else "clean")
-    sys.exit(1 if bad or problems else 0)
+    return {"command": "verify", "files": len(files), "clean": not (metadata or web), "metadata": metadata,
+            "web_problems": web, "unreadable": unreadable}, (1 if metadata or web else 0)
+
+
+def months_between(ym: str, today: datetime.date) -> int:
+    y, m = (int(x) for x in ym.split("-")[:2])
+    return (today.year - y) * 12 + today.month - m
+
+
+def cmd_doctor(args):
+    """Check the setup: Python, libraries, AVIF/WebP support, the config, brand files and how old the platform
+    sizes are. Problems stop a run (exit 1); warnings are worth fixing but do not."""
+    problems, warnings = [], []
+    import PIL
+    info = {"python": platform.python_version(), "pillow": PIL.__version__, "numpy": np.__version__,
+            "opencv": cv2.__version__, "avif": bool(features.check("avif")), "webp": bool(features.check("webp"))}
+    try:
+        import fontTools  # noqa: F401
+        info["fonttools"] = True
+    except ImportError:
+        info["fonttools"] = False
+    if sys.version_info < (3, 10):
+        problems.append(f"Python {info['python']}: photo_kit needs 3.10 or later")
+    cfg = load_config(args.config)   # an unreadable config exits 2
+    if "avif" in cfg.get("web", {}).get("formats", []) and not info["avif"]:
+        warnings.append("this Pillow build cannot write AVIF, so web exports skip it: pip install -U \"pillow>=11.2\"")
+    if not info["webp"]:
+        problems.append("this Pillow build cannot write WebP: reinstall Pillow from the official wheels")
+    for key in ("logo", "font", "swatch"):
+        p = rel(cfg, cfg.get("brand", {}).get(key))
+        if p and not p.exists():
+            warnings.append(f"brand.{key} not found: {p}")
+        elif p and key == "font" and p.suffix.lower() in (".woff", ".woff2") and not info["fonttools"]:
+            problems.append("brand.font is a woff/woff2 file: pip install fonttools brotli")
+    checked = str(cfg.get("platforms_checked") or "")
+    today = datetime.date.fromisoformat(args.today) if args.today else datetime.date.today()
+    info["platforms_checked"] = checked or None
+    if not checked:
+        warnings.append("platforms_checked is not set: add the month the platform sizes were last checked (YYYY-MM)")
+    else:
+        try:
+            age = months_between(checked, today)
+        except ValueError:
+            problems.append(f"platforms_checked must be YYYY-MM, not {checked!r}")
+        else:
+            if age > 6:
+                warnings.append(f"platform sizes last checked {checked} ({age} months ago): compare them with the "
+                                f"upload screens, then update platforms_checked")
+    for k, v in info.items():
+        print(f"{k:18} {v}")
+    for w in warnings:
+        print("WARN", w)
+    for p in problems:
+        print("PROBLEM", p)
+    print("doctor:", "ok" if not problems else f"{len(problems)} problem(s)", f"({len(warnings)} warning(s))" if warnings else "")
+    return {"command": "doctor", **info, "problems": problems, "warnings": warnings}, (1 if problems else 0)
 
 
 def main(argv=None):
@@ -765,8 +848,19 @@ def main(argv=None):
     a.add_argument("--profile", default="platforms", help="platforms (default), web, or platforms,web")
     b = sub.add_parser("cards"); b.add_argument("output"); b.add_argument("cards"); b.add_argument("--config")
     c = sub.add_parser("verify"); c.add_argument("output")
+    d = sub.add_parser("doctor"); d.add_argument("--config"); d.add_argument("--today", help="YYYY-MM-DD (tests)")
+    for p in (a, b, c, d):
+        p.add_argument("--json", action="store_true", help="print one JSON summary instead of progress lines")
     args = ap.parse_args(argv)
-    {"process": cmd_process, "cards": cmd_cards, "verify": cmd_verify}[args.cmd](args)
+    fn = {"process": cmd_process, "cards": cmd_cards, "verify": cmd_verify, "doctor": cmd_doctor}[args.cmd]
+    if args.json:
+        with contextlib.redirect_stdout(io.StringIO()):
+            summary, code = fn(args)
+        print(json.dumps(summary, ensure_ascii=False, indent=1))
+    else:
+        summary, code = fn(args)
+    if code:
+        sys.exit(code)
 
 
 if __name__ == "__main__":
