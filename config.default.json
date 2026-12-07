@@ -47,6 +47,17 @@
       "h": 627
     }
   ],
+  "web": {
+    "_doc": "process --profile web: site images per photo in <stem>/web/, listed in web-manifest.json with srcset strings. Widths wider than the photo are skipped (never upscaled).",
+    "widths": [480, 800, 1200, 1600],
+    "formats": ["avif", "webp"],
+    "fallback": {"format": "jpeg", "width": 1200},
+    "quality": {"avif": 55, "webp": 78, "jpeg": 82},
+    "ratio": null,
+    "sizes": "100vw",
+    "url_prefix": "",
+    "max_bytes": 300000
+  },
   "correction": {
     "verticals": true,
     "verticals_strength": 0.9,

@@ -5,21 +5,28 @@ Deterministic on purpose: every decision is made by the code and written to repo
 small model) only reads the report and the sheets and edits overrides.json, never the pixels.
 
   python photo_kit.py process IN_DIR OUT_DIR [--config cfg.json] [--overrides overrides.json] [--only stem,stem]
+                                             [--profile platforms|web|platforms,web]
   python photo_kit.py cards OUT_DIR CARDS.json [--config cfg.json]      (uses OUT_DIR/<stem>/00_master.png)
-  python photo_kit.py verify OUT_DIR                                  (checks that no metadata is left)
+  python photo_kit.py verify OUT_DIR       (no metadata left; web files match web-manifest.json and its byte budget)
 
-Requires: Pillow, numpy, opencv-python-headless; fontTools + brotli only for woff2 fonts.
+Profiles: platforms (default) = the ad and social sizes in `platforms`; web = site images in `web` (several widths,
+AVIF and WebP plus a JPEG fallback, web-manifest.json with srcset strings).
+Requires: Pillow (11.2+ for AVIF), numpy, opencv-python-headless; fontTools + brotli only for woff2 fonts.
 """
 import argparse, csv, json, math, os, sys
 from pathlib import Path
 
 import numpy as np
 import cv2
-from PIL import Image, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
+__version__ = "1.2.0"
 HERE = Path(__file__).resolve().parent  # <skill-folder>/scripts
 DEFAULTS = HERE.parent / "config.default.json"
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
+PROFILES = ("platforms", "web")
+WEB_EXT = {"avif": ".avif", "webp": ".webp", "jpeg": ".jpg"}
+WEB_MANIFEST = "web-manifest.json"
 
 
 # ---------------------------------------------------------------- config
@@ -195,7 +202,7 @@ def verticals(a, c, log, force=None):
     if vp is None or abs(vp[1]) > 1e6:
         # verticals already parallel: only remove a tilt
         tilt = float(np.average([l[5] for l in lines], weights=[l[4] for l in lines]))
-        H = np.array([[1, math.tan(math.radians(tilt)), 0], [0, 1, 0], [0, 0, 1.0]])
+        H = np.array([[1, -math.tan(math.radians(tilt)), 0], [0, 1, 0], [0, 0, 1.0]])  # shear against the lean
         kind = f"tilt {tilt:+.2f} deg"
     else:
         vx, vy = vp
@@ -339,10 +346,21 @@ def sharpen(img, c, shrink):
     return Image.merge("YCbCr", (y, cb, cr)).convert("RGB")
 
 
-def save_jpeg(img, path, q):
+def save_image(img, path, fmt, q):
     path.parent.mkdir(parents=True, exist_ok=True)
     clean = Image.frombytes("RGB", img.size, img.convert("RGB").tobytes())  # drops every info/exif/icc/xmp field
-    clean.save(path, "JPEG", quality=q, optimize=True, progressive=True, subsampling=0)
+    if fmt == "jpeg":
+        clean.save(path, "JPEG", quality=q, optimize=True, progressive=True, subsampling=0)
+    elif fmt == "webp":
+        clean.save(path, "WEBP", quality=q, method=6)
+    elif fmt == "avif":
+        clean.save(path, "AVIF", quality=q, max_threads=1)  # one thread: same input, same bytes
+    else:
+        raise SystemExit(f"unknown image format '{fmt}' (use avif, webp or jpeg)")
+
+
+def save_jpeg(img, path, q):
+    save_image(img, path, "jpeg", q)
 
 
 def export_all(a, stem, out, cfg, ov, rep):
@@ -365,6 +383,49 @@ def export_all(a, stem, out, cfg, ov, rep):
                      "crop": f"{x0},{y0},{cw}x{ch}", "flag": flag})
     rep["exports"] = rows
     return rows
+
+
+def export_web(a, stem, out, cfg, ov, rep):
+    """Site images: each width (never wider than the photo) in each format, one fallback JPEG, srcset strings."""
+    web = cfg["web"]
+    ratio = ov.get("web_ratio", web.get("ratio"))
+    if ratio:
+        x0, y0, cw, ch = best_crop(a, float(ratio), ov.get("focus"), energy_map(a), ov.get("region"))
+        a = a[y0:y0 + ch, x0:x0 + cw]
+    h, w = a.shape[:2]
+    base = to_img(a)
+    widths = sorted({int(x) for x in web["widths"] if x <= w}) or [w]
+    formats = [f for f in web["formats"] if f != "avif" or features.check("avif")]
+    notes = [f"{x} px skipped (photo is {w} px wide)" for x in sorted(web["widths"]) if x > w]
+    if len(formats) < len(web["formats"]):
+        notes.append("avif skipped: this Pillow build cannot write AVIF (Pillow 11.2+ can)")
+    fb = web.get("fallback") or {}
+    fb_width = max([x for x in widths if x <= fb.get("width", w)] or [widths[0]]) if fb else None
+    folder, budget, prefix = out / stem / "web", web.get("max_bytes"), web.get("url_prefix", "")
+    files = []
+    for width in widths:
+        height = round(h * width / w)
+        img = base if width == w else base.resize((width, height), Image.LANCZOS)
+        img = sharpen(img, cfg["correction"], w / width)
+        jobs = [(f, False) for f in formats]
+        if fb and width == fb_width and fb["format"] not in formats:
+            jobs.append((fb["format"], True))
+        for fmt, fallback in jobs:
+            name = f"{stem}-{width}{WEB_EXT[fmt]}"
+            save_image(img, folder / name, fmt, web["quality"][fmt])
+            size = (folder / name).stat().st_size
+            files.append({"file": f"{stem}/web/{name}", "format": fmt, "width": width, "height": height,
+                          "bytes": size, "max_bytes": budget, "fallback": fallback,
+                          "flag": f"OVER BUDGET {size} > {budget} bytes" if budget and size > budget else ""})
+    srcset = {fmt: ", ".join(f"{prefix}{Path(f['file']).name} {f['width']}w" for f in files
+                             if f["format"] == fmt and not f["fallback"]) for fmt in formats}
+    src = next((f for f in files if f["fallback"]), None) or \
+        next((f for f in files if f["width"] == fb_width and f["format"] == fb.get("format")), None)
+    entry = {"width": w, "height": h, "sizes": web.get("sizes", "100vw"), "srcset": srcset,
+             "src": prefix + Path(src["file"]).name if src else None, "files": files, "notes": notes}
+    rep["web"] = f"{len(files)} files, widths {','.join(map(str, widths))}, formats {','.join(formats)}" + \
+        (f" + {fb['format']} fallback" if src and src["fallback"] else "") + (f"; {'; '.join(notes)}" if notes else "")
+    return entry
 
 
 # ---------------------------------------------------------------- fonts / sheet
@@ -466,15 +527,24 @@ def before_after_sheets(items, out, cfg, prefix=""):
 
 # ---------------------------------------------------------------- commands
 
+def parse_profiles(value):
+    profiles = [p.strip() for p in (value or "platforms").split(",") if p.strip()]
+    bad = [p for p in profiles if p not in PROFILES]
+    if bad or not profiles:
+        raise SystemExit(f"--profile must be {', '.join(PROFILES)} or both comma-separated, got '{value}'")
+    return profiles
+
+
 def cmd_process(args):
     cfg = load_config(args.config)
+    profiles = parse_profiles(getattr(args, "profile", None))
     ovs = json.loads(Path(args.overrides).read_text(encoding="utf-8")) if args.overrides else {}
     src, out = Path(args.input), Path(args.output)
     files = sorted(p for p in src.rglob("*") if p.suffix.lower() in EXTS and "_kit" not in p.parts)
     if args.only:
         keep = set(args.only.split(","))
         files = [p for p in files if p.stem in keep or f"{p.parent.name}__{p.stem}" in keep]  # name or report stem
-    report, manifest, sheet_items = {}, [], []
+    report, manifest, sheet_items, web_entries = {}, [], [], {}
     for p in files:
         stem = (p.parent.name + "__" + p.stem) if p.parent != src else p.stem
         stem = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in stem)[:80]
@@ -482,9 +552,14 @@ def cmd_process(args):
         if ov.get("skip"):
             continue
         log = {"source": str(p)}
-        for old in list((out / stem).glob("*.jpg")) + list((out / stem).glob("00_master.*")):  # a rerun replaces this photo's exports (cards are kept)
-            if not old.name.startswith("card_"):
-                old.unlink()
+        # a rerun replaces this photo's exports of the profiles it runs (cards and the other profile are kept)
+        stale = list((out / stem).glob("00_master.*"))
+        if "platforms" in profiles:
+            stale += [f for f in (out / stem).glob("*.jpg") if not f.name.startswith("card_")]
+        if "web" in profiles:
+            stale += [f for f in (out / stem / "web").glob("*") if f.is_file()]
+        for old in stale:
+            old.unlink()
         with Image.open(p) as _src:
             src_w, src_h = ImageOps.exif_transpose(_src).size
         orig = load_rgb(p, cfg["master_long_edge"])
@@ -497,26 +572,43 @@ def cmd_process(args):
         g = cv2.cvtColor(np.asarray(master.resize((1200, round(1200 * master.height / master.width)) if master.width >= master.height else (round(1200 * master.width / master.height), 1200), Image.LANCZOS)), cv2.COLOR_RGB2GRAY)
         sharp = float(cv2.Laplacian(g, cv2.CV_64F).var())
         log["quality"] = {"source_px": f"{src_w}x{src_h}", "sharpness": round(sharp), "short_edge": min(master.size)}
-        manifest += export_all(fixed, stem, out, cfg, ov, log)
+        if "platforms" in profiles:
+            manifest += export_all(fixed, stem, out, cfg, ov, log)
+        if "web" in profiles:
+            web_entries[stem] = export_web(fixed, stem, out, cfg, ov, log)
         report[stem] = log
         sheet_items.append({"stem": stem, "before": orig, "after": fixed, "log": log})
         print(f"{stem}: {log.get('verticals')} | {log.get('wb')}")
-    # merge with an earlier run so --only reruns keep the other photos' rows
+    # merge with an earlier run so --only reruns keep the other photos' rows, and a run of one profile keeps the
+    # other profile's results
     done = set(report)
-    rp, mp = out / "report.json", out / "manifest.csv"
+    rp, mp, wp = out / "report.json", out / "manifest.csv", out / WEB_MANIFEST
     if rp.exists():
         old = json.loads(rp.read_text(encoding="utf-8"))
+        for stem in done & set(old):
+            for key, profile in (("exports", "platforms"), ("web", "web")):
+                if profile not in profiles and key in old[stem]:
+                    report[stem][key] = old[stem][key]
         report = {**{k: v for k, v in old.items() if k not in done}, **report}
-    if mp.exists():
-        with open(mp, encoding="utf-8") as fh:
-            manifest = [r for r in csv.DictReader(fh) if r["file"].split("/")[0] not in done] + manifest
-    with open(mp, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=["file", "platform", "size", "crop", "flag"])
-        w.writeheader(); w.writerows(sorted(manifest, key=lambda r: r["file"]))
+    if "platforms" in profiles or mp.exists():
+        replaced = done if "platforms" in profiles else set()
+        if mp.exists():
+            with open(mp, encoding="utf-8") as fh:
+                manifest = [r for r in csv.DictReader(fh) if r["file"].split("/")[0] not in replaced] + manifest
+        with open(mp, "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=["file", "platform", "size", "crop", "flag"])
+            w.writeheader(); w.writerows(sorted(manifest, key=lambda r: r["file"]))
+    web_files = []
+    if "web" in profiles:
+        old_web = json.loads(wp.read_text(encoding="utf-8")).get("images", {}) if wp.exists() else {}
+        images = dict(sorted({**{k: v for k, v in old_web.items() if k not in done}, **web_entries}.items()))
+        wp.write_text(json.dumps({"version": 1, "images": images}, ensure_ascii=False, indent=1), encoding="utf-8")
+        web_files = [f for e in images.values() for f in e["files"]]
     rp.write_text(json.dumps(dict(sorted(report.items())), ensure_ascii=False, indent=1), encoding="utf-8")
     sheets = before_after_sheets(sheet_items, out, cfg, prefix="rerun_" if args.only else "")
-    flags = [m for m in manifest if m["flag"]]
-    print(f"\n{len(report)} photos, {len(manifest)} exports, {len(flags)} flagged; sheets: {[str(s) for s in sheets]}")
+    flags = [m for m in manifest + web_files if m["flag"]]
+    counts = f"{len(manifest)} exports" + (f", {len(web_files)} web files" if web_files else "")
+    print(f"\n{len(report)} photos, {counts}, {len(flags)} flagged; sheets: {[str(s) for s in sheets]}")
     for m in flags:
         print("  FLAG", m["file"], m["flag"])
 
@@ -627,26 +719,53 @@ def cmd_cards(args):
 
 def cmd_verify(args):
     out = Path(args.output)
-    bad = 0
-    for p in sorted(list(out.rglob("*.jpg")) + list(out.rglob("*.png"))):
+    bad = problems = 0
+    files = sorted(p for ext in ("*.jpg", "*.png", "*.webp", "*.avif") for p in out.rglob(ext))
+    for p in files:
         raw = p.read_bytes()
-        im = Image.open(p)
-        leaks = [k for k in ("exif", "icc_profile", "xmp", "photoshop", "comment", "XML:com.adobe.xmp") if k in im.info]
+        try:
+            with Image.open(p) as im:
+                info = dict(im.info)
+        except Exception as e:  # e.g. AVIF on a Pillow build without it: the byte scan below still runs
+            info = {}
+            print("UNREADABLE", p, type(e).__name__)
+        leaks = [k for k in ("exif", "icc_profile", "xmp", "photoshop", "comment", "XML:com.adobe.xmp") if info.get(k)]
         leaks += [t for t in (b"Exif\x00", b"http://ns.adobe.com/xap", b"c2pa", b"jumb") if t in raw]
         if leaks:
             bad += 1; print("METADATA", p, leaks)
-    print("verify:", "clean" if not bad else f"{bad} files with metadata")
-    sys.exit(1 if bad else 0)
+    wp = out / WEB_MANIFEST
+    if wp.exists():  # web files: present, the size the manifest says, within the byte budget
+        for stem, entry in json.loads(wp.read_text(encoding="utf-8")).get("images", {}).items():
+            for f in entry["files"]:
+                p = out / f["file"]
+                if not p.exists():
+                    problems += 1; print("MISSING", p); continue
+                try:
+                    with Image.open(p) as im:
+                        size = im.size
+                except Exception:
+                    size = None
+                if size and size != (f["width"], f["height"]):
+                    problems += 1; print("SIZE", p, f"{size[0]}x{size[1]} != {f['width']}x{f['height']}")
+                nbytes = p.stat().st_size
+                if f.get("max_bytes") and nbytes > f["max_bytes"]:
+                    problems += 1; print("OVER BUDGET", p, f"{nbytes} > {f['max_bytes']} bytes")
+    msg = [f"{bad} files with metadata"] if bad else []
+    msg += [f"{problems} web file problems"] if problems else []
+    print("verify:", "; ".join(msg) if msg else "clean")
+    sys.exit(1 if bad or problems else 0)
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("process"); a.add_argument("input"); a.add_argument("output")
     a.add_argument("--config"); a.add_argument("--overrides"); a.add_argument("--only")
+    a.add_argument("--profile", default="platforms", help="platforms (default), web, or platforms,web")
     b = sub.add_parser("cards"); b.add_argument("output"); b.add_argument("cards"); b.add_argument("--config")
     c = sub.add_parser("verify"); c.add_argument("output")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     {"process": cmd_process, "cards": cmd_cards, "verify": cmd_verify}[args.cmd](args)
 
 

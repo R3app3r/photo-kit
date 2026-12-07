@@ -1,0 +1,397 @@
+"""Tests for scripts/photo_kit.py on synthetic images (no photos ship with the repo).
+Run: python -m unittest discover -s tests
+"""
+import contextlib
+import csv
+import io
+import json
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageCms, features
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "scripts"))
+
+import photo_kit as pk  # noqa: E402
+
+CFG = pk.load_config(None)
+CORR = CFG["correction"]
+AVIF = features.check("avif")
+
+
+# ---------------------------------------------------------------- synthetic images
+
+def facade(top_scale=1.0, tilt=0.0, w=1200, h=1600, seed=1):
+    """Light wall with nine dark verticals. top_scale < 1 pulls their tops together (camera tilted up);
+    tilt leans them all the same way (camera rotated)."""
+    rng = np.random.default_rng(seed)
+    img = np.full((h, w, 3), 0.82, np.float32) + rng.normal(0, 0.01, (h, w, 3)).astype(np.float32)
+    cx = w / 2
+    for x in np.linspace(0.08, 0.92, 9) * w:
+        xt, xb = cx + (x - cx) * top_scale - tilt * h / 2, x + tilt * h / 2
+        cv2.line(img, (int(xt), 0), (int(xb), h - 1), (0.15, 0.15, 0.15), 6, cv2.LINE_AA)
+    for y in np.linspace(0.1, 0.9, 6) * h:
+        cv2.line(img, (0, int(y)), (w - 1, int(y)), (0.4, 0.4, 0.4), 3)
+    return np.clip(img, 0, 1)
+
+
+def scene(w=1000, h=750, seed=2):
+    """A busy, slightly warm picture with structure everywhere (for crops, exports and determinism)."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    img = np.stack([0.45 + 0.3 * xx / w, 0.4 + 0.25 * yy / h, 0.35 + 0.1 * np.sin(xx / 37)], axis=2)
+    for _ in range(40):
+        x, y, r = int(rng.integers(0, w)), int(rng.integers(0, h)), int(rng.integers(8, 60))
+        cv2.circle(img, (x, y), r, tuple(float(v) for v in rng.uniform(0.1, 0.9, 3)), -1, cv2.LINE_AA)
+    return np.clip(img + rng.normal(0, 0.01, img.shape).astype(np.float32), 0, 1)
+
+
+def save_with_metadata(a, path, orientation=None):
+    """JPEG with camera EXIF and an ICC profile, as a phone would write it."""
+    exif = Image.Exif()
+    exif[0x010F] = "TestCam"         # Make
+    exif[0x0131] = "TestFirmware"    # Software
+    if orientation:
+        exif[0x0112] = orientation
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    pk.to_img(a).save(path, "JPEG", quality=92, exif=exif.tobytes(), icc_profile=icc)
+
+
+def leans(log):
+    m = re.search(r"mean lean ([\d.]+) -> ([\d.]+) deg", log["verticals"])
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
+def run(*argv):
+    """Run the CLI in-process; returns (exit code, stdout)."""
+    buf, code = io.StringIO(), 0
+    with contextlib.redirect_stdout(buf):
+        try:
+            pk.main([str(a) for a in argv])
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 2)
+    return code, buf.getvalue()
+
+
+class TempDir(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def config(self, **extra):
+        cfg = {"master_long_edge": 1400, **extra}
+        path = self.tmp / "cfg.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        return path
+
+
+# ---------------------------------------------------------------- corrections
+
+class Verticals(unittest.TestCase):
+    def test_keystone_is_corrected(self):
+        for scale in (0.9, 0.8, 0.7):
+            with self.subTest(top_scale=scale):
+                log = {}
+                out = pk.verticals(facade(scale), CORR, log)
+                self.assertIn("keystone", log["verticals"])
+                before, after = leans(log)
+                self.assertLess(after, 0.5)
+                self.assertLess(after, before)
+                self.assertGreaterEqual(min(out.shape[:2]), 0.8 * 1200)  # never crops more than 20%
+
+    def test_tilt_is_corrected_both_ways(self):
+        # A plain tilt once had the wrong sign: the self-check reverted it, so rotated photos stayed rotated.
+        for tilt in (0.03, -0.03, 0.06):
+            with self.subTest(tilt=tilt):
+                log = {}
+                pk.verticals(facade(tilt=tilt), CORR, log)
+                self.assertIn("tilt", log["verticals"])
+                self.assertNotIn("reverted", log["verticals"])
+                self.assertLess(leans(log)[1], 0.5)
+
+    def test_correction_is_bounded(self):
+        log = {}
+        out = pk.verticals(facade(0.3), CORR, log)  # needs about 15 deg: more than verticals_max_deg (13)
+        self.assertIn("> max 13", log["verticals"])
+        self.assertEqual(out.shape, (1600, 1200, 3))
+        log = {}
+        pk.verticals(facade(0.5), CORR, log)  # allowed angle, but the crop would lose more than 20%
+        self.assertIn("would crop more than 20%", log["verticals"])
+
+    def test_no_lines_and_off(self):
+        flat = np.full((800, 600, 3), 0.5, np.float32)
+        log = {}
+        self.assertIs(pk.verticals(flat, CORR, log), flat)
+        self.assertIn("skipped (0 vertical lines", log["verticals"])
+        log = {}
+        pk.verticals(facade(0.8), CORR, log, force=False)
+        self.assertEqual(log["verticals"], "off")
+
+
+class WhiteBalance(unittest.TestCase):
+    @staticmethod
+    def expected_gains(rgb, max_gain=0.12, strength=0.8):  # the defaults, written out on purpose
+        m = np.array(rgb, np.float64)
+        g = np.clip(m.mean() / m, 1 - max_gain, 1 + max_gain)
+        g = 1 + (g - 1) * strength
+        return g / g.max()
+
+    def check(self, rgb):
+        a = np.empty((200, 200, 3), np.float32)
+        a[:] = rgb
+        log = {}
+        out = pk.white_balance(a, CORR, log)
+        np.testing.assert_allclose(out[0, 0] / a[0, 0], self.expected_gains(rgb), atol=2e-3)
+        return out, log
+
+    def test_mild_cast_is_neutralised(self):
+        out, log = self.check((0.74, 0.70, 0.66))
+        self.assertIn("gains", log["wb"])
+        spread_before, spread_after = 0.08, float(out[0, 0].max() - out[0, 0].min())
+        self.assertLess(spread_after, spread_before / 3)
+        self.assertLessEqual(out.max(), 0.74 + 1e-6)  # whites never pushed past their old ceiling
+
+    def test_strong_cast_is_capped(self):
+        out, _ = self.check((0.30, 0.25, 0.21))  # needs more than wb_max_gain: corrected only partly
+        self.assertGreater(float(out[0, 0, 0] - out[0, 0, 2]), 0.02)
+
+    def test_colourful_image_is_left_alone(self):
+        a = np.empty((100, 100, 3), np.float32)
+        a[:] = (0.9, 0.3, 0.2)
+        log = {}
+        self.assertIs(pk.white_balance(a, CORR, log), a)
+        self.assertIn("skipped (neutral area", log["wb"])
+
+
+class LevelsAndDenoise(unittest.TestCase):
+    def test_levels_stretch_is_capped(self):
+        a = np.repeat(np.linspace(0.4, 0.6, 256, dtype=np.float32)[None, :, None], 3, axis=2).repeat(50, axis=0)
+        log = {}
+        out = pk.levels(a, CORR, log)
+        self.assertIn("black 0.120 white 0.800 scale 1.35", log["levels"])  # levels_max_black/min_white/max_scale
+        self.assertGreaterEqual(out.min(), 0.0)
+        self.assertLessEqual(out.max(), 1.0)
+        self.assertGreater(np.ptp(out), np.ptp(a))
+
+    def test_denoise_follows_the_noise(self):
+        rng = np.random.default_rng(3)
+        flat = np.full((300, 300, 3), 0.5, np.float32)
+        log = {}
+        pk.denoise(flat, CORR, log)
+        self.assertIn("skipped", log["denoise"])
+        noisy = np.clip(flat + rng.normal(0, 0.03, flat.shape).astype(np.float32), 0, 1)
+        log = {}
+        out = pk.denoise(noisy, CORR, log)
+        h = float(re.match(r"h ([\d.]+)", log["denoise"]).group(1))
+        self.assertTrue(1.0 <= h <= 5.0, log["denoise"])
+        self.assertLess(out.std(), noisy.std() / 2)
+        very = np.clip(flat + rng.normal(0, 0.12, flat.shape).astype(np.float32), 0, 1)
+        log = {}
+        pk.denoise(very, CORR, log)
+        self.assertTrue(log["denoise"].startswith("h 5.0"), log["denoise"])  # capped at denoise_max
+
+
+class Crops(unittest.TestCase):
+    def test_ratio_region_and_focus(self):
+        a = scene(1000, 750)
+        energy = pk.energy_map(a)
+        for ratio in (1.91, 1.0, 0.8, 4 / 3):
+            with self.subTest(ratio=ratio):
+                x0, y0, cw, ch = pk.best_crop(a, ratio, energy=energy)
+                self.assertAlmostEqual(cw / ch, ratio, delta=0.01)
+                self.assertTrue(0 <= x0 and 0 <= y0 and x0 + cw <= 1000 and y0 + ch <= 750)
+                x0, y0, cw, ch = pk.best_crop(a, ratio, energy=energy, region=[0.5, 0.2, 1.0, 1.0])
+                self.assertTrue(x0 >= 500 and y0 >= 150 and x0 + cw <= 1000 and y0 + ch <= 750)
+        self.assertEqual(pk.best_crop(a, 1.0, focus=[0.0, 0.5]), (0, 0, 750, 750))
+        with self.assertRaises(SystemExit):
+            pk.best_crop(a, 1.0, energy=energy, region=[0.6, 0, 0.4, 1])
+
+
+# ---------------------------------------------------------------- commands
+
+class Process(TempDir):
+    """One processed batch is shared; each test works on its own copy of it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base = Path(tempfile.mkdtemp())
+        cls.src, cls.base_out = cls.base / "in", cls.base / "out"
+        cls.src.mkdir()
+        save_with_metadata(scene(), cls.src / "kitchen.jpg")
+        save_with_metadata(scene(1000, 750, seed=5), cls.src / "hall.jpg", orientation=6)  # shot on its side
+        pk.to_img(facade(0.85, w=900, h=1200)).save(cls.src / "facade.png")
+        cfg = cls.base / "cfg.json"
+        cfg.write_text(json.dumps({"master_long_edge": 1400}), encoding="utf-8")
+        code, text = run("process", cls.src, cls.base_out, "--config", cfg)
+        if code:
+            raise RuntimeError(text)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.base, True)
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.tmp / "out"
+        shutil.copytree(self.base_out, self.out)
+
+    def process(self, *extra, out=None):
+        code, text = run("process", self.src, out or self.out, "--config", self.config(), *extra)
+        self.assertEqual(code, 0, text)
+        return text
+
+    def test_platform_sizes_metadata_and_report(self):
+        stems = ["facade", "hall", "kitchen"]
+        for stem in stems:
+            for p in CFG["platforms"]:
+                path = self.out / stem / f"{p['id']}_{p['w']}x{p['h']}.jpg"
+                with self.subTest(file=path.name, stem=stem), Image.open(path) as im:
+                    self.assertEqual(im.size, (p["w"], p["h"]))
+                    self.assertNotIn("exif", im.info)
+                    self.assertNotIn("icc_profile", im.info)
+        with Image.open(self.out / "hall" / "00_master.png") as im:
+            self.assertGreater(im.height, im.width)  # EXIF orientation applied, then dropped
+        report = json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(report), stems)
+        self.assertIn("keystone", report["facade"]["verticals"])
+        with open(self.out / "manifest.csv", encoding="utf-8") as fh:
+            self.assertEqual(len(list(csv.DictReader(fh))), 3 * len(CFG["platforms"]))
+        self.assertTrue((self.out / "_review" / "before_after_01.jpg").is_file())
+        self.assertEqual(run("verify", self.out)[0], 0)
+
+    def test_deterministic(self):
+        self.process(out=self.tmp / "again")
+        first = sorted(p.relative_to(self.out) for p in self.out.rglob("*") if p.is_file())
+        second = sorted(p.relative_to(self.tmp / "again") for p in (self.tmp / "again").rglob("*") if p.is_file())
+        self.assertEqual(first, second)
+        for rel in first:
+            if rel.name == "report.json":
+                continue  # holds the output-independent source path only, but compare the rest byte for byte
+            with self.subTest(file=str(rel)):
+                self.assertEqual((self.out / rel).read_bytes(), (self.tmp / "again" / rel).read_bytes())
+
+    def test_verify_catches_metadata(self):
+        save_with_metadata(scene(200, 150), self.out / "kitchen" / "leaked.jpg")
+        code, text = run("verify", self.out)
+        self.assertEqual(code, 1)
+        self.assertIn("METADATA", text)
+
+    def test_overrides_and_only_rerun(self):
+        overrides = self.tmp / "overrides.json"
+        overrides.write_text(json.dumps({"kitchen": {"exclude": ["gads-square"], "verticals": False},
+                                         "hall": {"skip": True}}), encoding="utf-8")
+        self.process("--overrides", overrides, "--only", "kitchen")
+        self.assertFalse(list((self.out / "kitchen").glob("gads-square_*")))
+        report = json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["kitchen"]["verticals"], "off")
+        self.assertIn("facade", report)  # the other photos' rows survive an --only rerun
+        with open(self.out / "manifest.csv", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(len(rows), 3 * len(CFG["platforms"]) - 1)
+        self.assertTrue((self.out / "_review" / "rerun_before_after_01.jpg").is_file())
+
+    def test_cards(self):
+        cards = self.tmp / "cards.json"
+        cards.write_text(json.dumps([{"id": "t", "source": "kitchen", "headline": "A sample headline"},
+                                     {"id": "w", "source": "facade", "fit": "whole", "formats": ["gbp-card"]}]),
+                         encoding="utf-8")
+        code, text = run("cards", self.out, cards, "--config", self.config())
+        self.assertEqual(code, 0, text)
+        for name, fmt in [("kitchen/card_t_" + f, f) for f in CFG["card_formats"]] + [("facade/card_w_gbp-card", "gbp-card")]:
+            spec = CFG["card_formats"][fmt]
+            with self.subTest(card=name), Image.open(self.out / f"{name}_{spec['w']}x{spec['h']}.jpg") as im:
+                self.assertEqual(im.size, (spec["w"], spec["h"]))
+        self.assertEqual(run("verify", self.out)[0], 0)
+
+
+class WebProfile(TempDir):
+    def setUp(self):
+        super().setUp()
+        self.src, self.out = self.tmp / "in", self.tmp / "out"
+        self.src.mkdir()
+        save_with_metadata(scene(1300, 900), self.src / "room.jpg")
+
+    def process(self, *extra, **cfg):
+        code, text = run("process", self.src, self.out, "--config", self.config(**cfg), *extra)
+        return code, text
+
+    def manifest(self):
+        return json.loads((self.out / pk.WEB_MANIFEST).read_text(encoding="utf-8"))["images"]
+
+    def test_widths_formats_srcset(self):
+        code, text = self.process("--profile", "web")
+        self.assertEqual(code, 0, text)
+        entry = self.manifest()["room"]
+        formats = ["avif", "webp"] if AVIF else ["webp"]
+        self.assertEqual(sorted(entry["srcset"]), sorted(formats))
+        widths = [480, 800, 1200]  # 1600 is wider than the 1300 px photo: skipped, never upscaled
+        self.assertIn("1600 px skipped", " ".join(entry["notes"]))
+        for fmt in formats:
+            self.assertEqual(entry["srcset"][fmt], ", ".join(f"room-{w}{pk.WEB_EXT[fmt]} {w}w" for w in widths))
+        self.assertEqual(entry["src"], "room-1200.jpg")
+        self.assertEqual(len(entry["files"]), len(widths) * len(formats) + 1)
+        for f in entry["files"]:
+            with self.subTest(file=f["file"]), Image.open(self.out / f["file"]) as im:
+                self.assertEqual(im.size, (f["width"], f["height"]))
+                self.assertAlmostEqual(f["width"] / f["height"], entry["width"] / entry["height"], delta=0.01)
+                self.assertNotIn("exif", im.info)
+        self.assertFalse(list((self.out / "room").glob("gads-*")))  # web only: no platform files
+        self.assertEqual(run("verify", self.out)[0], 0)
+
+    def test_ratio_prefix_and_fallback_width(self):
+        code, text = self.process("--profile", "web", web={"ratio": 1.5, "url_prefix": "/img/", "widths": [400, 640],
+                                                           "fallback": {"format": "jpeg", "width": 2000}})
+        self.assertEqual(code, 0, text)
+        entry = self.manifest()["room"]
+        self.assertAlmostEqual(entry["width"] / entry["height"], 1.5, delta=0.01)
+        self.assertTrue(entry["srcset"]["webp"].startswith("/img/room-400.webp 400w"))
+        self.assertEqual(entry["src"], "/img/room-640.jpg")
+
+    def test_budget(self):
+        code, text = self.process("--profile", "web", web={"max_bytes": 5000})
+        self.assertIn("OVER BUDGET", text)
+        code, text = run("verify", self.out)
+        self.assertEqual(code, 1)
+        self.assertIn("OVER BUDGET", text)
+
+    def test_verify_checks_sizes_and_presence(self):
+        self.process("--profile", "web")
+        path = self.out / pk.WEB_MANIFEST
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["images"]["room"]["files"][0]["width"] += 1
+        path.write_text(json.dumps(data), encoding="utf-8")
+        (self.out / data["images"]["room"]["files"][1]["file"]).unlink()
+        code, text = run("verify", self.out)
+        self.assertEqual(code, 1)
+        self.assertIn("SIZE", text)
+        self.assertIn("MISSING", text)
+
+    def test_profiles_keep_each_other(self):
+        self.process()                       # platforms
+        self.process("--profile", "web")     # must not delete the platform files or rows
+        platform_files = list((self.out / "room").glob("gads-*.jpg"))
+        self.assertEqual(len(platform_files), 3)
+        with open(self.out / "manifest.csv", encoding="utf-8") as fh:
+            self.assertEqual(len(list(csv.DictReader(fh))), len(CFG["platforms"]))
+        self.process()                       # and a platforms rerun keeps the web files
+        self.assertTrue((self.out / "room" / "web" / "room-480.webp").is_file())
+        report = json.loads((self.out / "report.json").read_text(encoding="utf-8"))["room"]
+        self.assertIn("exports", report)
+        self.assertIn("web", report)
+        code, _ = self.process("--profile", "platforms,web")
+        self.assertEqual(code, 0)
+
+    def test_bad_profile(self):
+        code, _ = self.process("--profile", "print")
+        self.assertNotEqual(code, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

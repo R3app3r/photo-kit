@@ -1,9 +1,9 @@
 # photo-kit guide
 
-Photo pipeline for ads and social posts · deterministic batch processing · reusable for any brand
+Photo pipeline for ads, social posts and website images · deterministic batch processing · reusable for any brand
 
 > [!NOTE]
-> **In one line:** put real project photos in a folder, run one command, get straightened and colour-corrected photos in every platform size (metadata stripped), a before/after review sheet, and branded post cards. Every decision is written to a report, so review and fixes need only small text edits, no image editing.
+> **In one line:** put real project photos in a folder, run one command, get straightened and colour-corrected photos in every platform size or as a website image set (metadata stripped), a before/after review sheet, and branded post cards. Every decision is written to a report, so review and fixes need only small text edits, no image editing.
 
 ## 1. Where it lives
 
@@ -14,6 +14,7 @@ Photo pipeline for ads and social posts · deterministic batch processing · reu
 | `…/config.default.json` | All defaults (sizes, correction strengths, card layout) |
 | `…/GUIDE.md` | This guide |
 | `…/examples/` | A review sheet plus the config, overrides and cards files that made it |
+| `…/tests/` | Tests on synthetic images: `python -m unittest discover -s tests` (about 30 s) |
 | project config JSON | Brand-specific overrides (logo, fonts, colours, url), deep-merged with defaults |
 | `~/.cache/photo_kit/` | Fonts converted from woff2 to ttf (made automatically) |
 
@@ -23,8 +24,8 @@ A skill is picked up when a Claude Code session starts: open a new session to ca
 
 | Package | Tested version | Used for |
 |---|---|---|
-| Python | 3.14 (3.10+ fine) | runs everything |
-| Pillow | 12.3 (10.1+ needed) | load/save, colour profiles (ImageCms), resize (Lanczos), unsharp mask, drawing cards |
+| Python | 3.14 and 3.10 (CI: 3.10 to 3.14, Linux and Windows) | runs everything |
+| Pillow | 12.3 (10.1+ needed; 11.2+ for AVIF, older builds skip it with a note) | load/save, colour profiles (ImageCms), resize (Lanczos), unsharp mask, drawing cards, WebP and AVIF |
 | numpy | 2.5 | pixel maths (white balance, levels, vibrance) |
 | opencv-python-headless | 5.0 | line detection (Canny + Hough), perspective warp, denoising, Sobel/Laplacian |
 | fontTools + brotli | 4.67 / 1.2 | convert web fonts (woff2) to ttf; read which characters a font covers |
@@ -38,6 +39,7 @@ python -m pip install -r requirements.txt
 - Google Ads image assets (1.91:1, 1:1, 4:5) from real job photos, plain (Google forbids logos, text and frames on them).
 - Business Profile post photos (4:3), light correction only.
 - LinkedIn feed photos (4:5, 1:1, 1.91:1) and branded LinkedIn cards with a headline.
+- Website images: each photo in several widths as AVIF and WebP with a JPEG fallback, ready `srcset` strings and a byte budget (`--profile web`).
 - Straightening phone shots of rooms and furniture (converging verticals) in bulk.
 - Cleaning chat-app or re-saved JPEGs (compression blocks) before publishing.
 - Ranking a photo library: the report scores sharpness and resolution so the best candidates surface first.
@@ -46,20 +48,21 @@ python -m pip install -r requirements.txt
 ## 4. Workflow
 
 1. **Collect** originals into a folder (sub-folders become name prefixes, e.g. `in/kitchen/photo-3.jpg` → `kitchen__photo-3`). Ask for original files, not chat-app copies.
-2. **Process**: `python photo_kit.py process IN OUT --config <project config>`
+2. **Process**: `python photo_kit.py process IN OUT --config <project config>` (add `--profile web` for website images, `--profile platforms,web` for both)
 3. **Review text first**: console summary, `report.json`, `manifest.csv` flags. Then look at `_review/before_after_NN.jpg`.
 4. **Fix by overrides**: write `OUT/overrides.json`, rerun only those photos with `--only stem1,stem2` (the other photos' rows are kept).
 5. **Cards**: write `cards.json` with approved headlines; `python photo_kit.py cards OUT cards.json --config …`
-6. **Verify**: `python photo_kit.py verify OUT` must say `clean` (no Exif, XMP, ICC or C2PA left).
+6. **Verify**: `python photo_kit.py verify OUT` must say `clean` (no Exif, XMP, ICC or C2PA left; web files present, at their stated size and within the byte budget).
 7. **Human audit** of every file, then upload. Never publish `report.json`: it records where the source photos are.
 
 ## 5. Commands
 
 | Command | Arguments |
 |---|---|
-| `process IN OUT` | `--config` project JSON · `--overrides` per-photo JSON · `--only` comma-separated file names or stems |
+| `process IN OUT` | `--config` project JSON · `--overrides` per-photo JSON · `--only` comma-separated file names or stems · `--profile` `platforms` (default), `web` or `platforms,web` |
 | `cards OUT CARDS.json` | `--config`. Reads `OUT/<stem>/00_master.png` |
-| `verify OUT` | exit code 1 if any file still carries metadata |
+| `verify OUT` | exit code 1 if any file still carries metadata, or a web file is missing, has another size than `web-manifest.json` says, or is over its byte budget |
+| `--version` | prints the script version |
 
 ## 6. What comes out
 
@@ -83,6 +86,27 @@ Plus in `OUT/`: `manifest.csv` (file, platform, size, crop box, flag), `report.j
 | `UPSCALED x1.0–1.25` | slightly enlarged: fine |
 | `TOO SMALL xN: replace source` | enlarged more than `max_upscale`: get the original or exclude that size |
 
+### Website images (`--profile web`)
+
+| File | What |
+|---|---|
+| `OUT/<stem>/web/<stem>-<width>.avif` and `.webp` | one per width in `web.widths` that is not wider than the photo (never upscaled) |
+| `OUT/<stem>/web/<stem>-<width>.jpg` | one fallback JPEG at the largest width up to `web.fallback.width` |
+| `OUT/web-manifest.json` | per photo: `width`, `height`, `sizes`, `srcset` per format, `src` (the fallback), `files` (format, width, height, bytes, budget, flag), `notes` |
+
+The manifest gives everything a `<picture>` element needs:
+
+```html
+<picture>
+  <source type="image/avif" srcset="[srcset.avif]" sizes="[sizes]">
+  <source type="image/webp" srcset="[srcset.webp]" sizes="[sizes]">
+  <img src="[src]" width="[width]" height="[height]" alt="[describe the photo]">
+</picture>
+```
+
+A file over `web.max_bytes` is flagged `OVER BUDGET` in the console and the manifest, and fails `verify`.
+A run of one profile leaves the other profile's files, `manifest.csv` rows and report entries alone.
+
 ## 7. Processing order (per photo)
 
 1. Rotate by Exif, convert any embedded colour profile (phones: Display P3) to sRGB, shrink to `master_long_edge`.
@@ -94,6 +118,7 @@ Plus in `OUT/`: `manifest.csv` (file, platform, size, crop box, flag), `report.j
 7. **Clarity** (off by default): local contrast on lightness only.
 8. **Vibrance**: boosts low-saturation colours most.
 9. Per platform: best crop (most detail, centre-weighted, or your focus point and region) → Lanczos resize → brightness-only sharpening scaled to the resize → JPEG.
+10. Web profile: optional crop to `web.ratio` (same crop logic) → per width: Lanczos resize → the same sharpening → AVIF, WebP, fallback JPEG.
 
 ## 8. Config reference
 
@@ -107,6 +132,19 @@ Plus in `OUT/`: `manifest.csv` (file, platform, size, crop box, flag), `report.j
 | `jpeg_quality` | 95 | exports and cards (4:4:4 chroma, progressive); review sheets use 85 |
 | `max_upscale` | 1.25 | above this an export is flagged TOO SMALL |
 | `platforms[]` | 7 entries | `id`, `label`, `w`, `h` (section 6). Add or remove sizes here. |
+
+### `web`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `widths` | [480, 800, 1200, 1600] | output widths; any wider than the photo is skipped |
+| `formats` | ["avif", "webp"] | `srcset` formats (also `jpeg`) |
+| `fallback` | jpeg at 1200 | one extra file for `<img src>`, at the largest width up to this; `null` for none |
+| `quality` | avif 55 · webp 78 · jpeg 82 | per format |
+| `ratio` | null | crop the web set to this width/height ratio; null keeps the photo's shape |
+| `sizes` | "100vw" | copied into the manifest; set it to how wide the image shows on the page |
+| `url_prefix` | "" | put before every file name in `srcset` and `src`, e.g. `/images/` |
+| `max_bytes` | 300000 | budget per file; above it the file is flagged and `verify` fails; null = no budget |
 
 ### `correction`
 
@@ -169,6 +207,7 @@ Plus in `OUT/`: `manifest.csv` (file, platform, size, crop box, flag), `report.j
 |---|---|
 | `skip` | true: ignore this photo |
 | `exclude` | list of platform ids not to export |
+| `web_ratio` | crop ratio for this photo's web set (replaces `web.ratio`) |
 | `focus` | [x, y] 0–1 of the master: crops centre on it, so each ratio lands at a different edge |
 | `region` | [x0, y0, x1, y1] 0–1 of the master: every crop stays inside this box. With `focus` on the box's edge, all ratios hold that edge |
 | `rotate` | degrees, + = clockwise, before everything else |
@@ -210,7 +249,8 @@ Plus in `OUT/`: `manifest.csv` (file, platform, size, crop box, flag), `report.j
 | Quality score | Laplacian variance on a 1200 px copy (higher = more detail), plus source size and short edge |
 | Review sheet | row height 420 px, 4 photos per sheet, notes wrap to 3 lines |
 | Cards | accent rule = 18 % of the photo width, ≥ 3 px tall; line height 1.18; subline 0.62× headline |
-| Metadata check | no exif / icc / xmp / photoshop / comment fields; no "Exif", XMP, "c2pa", "jumb" bytes |
+| Metadata check | JPEG, PNG, WebP and AVIF: no exif / icc / xmp / photoshop / comment fields; no "Exif", XMP, "c2pa", "jumb" bytes |
+| Web encoding | WebP method 6; AVIF on one thread, so the same input gives the same bytes |
 
 ## 12. Rules that never change
 
@@ -228,6 +268,8 @@ Plus in `OUT/`: `manifest.csv` (file, platform, size, crop box, flag), `report.j
 | Quality fix (v1 → v2) | v1 looked fuzzy and ragged (sharpening amplified JPEG blocks). v2: noise-adaptive denoise, Lanczos warp, brightness-only sharpening scaled to the resize, JPEG 95, PNG masters → clean surfaces and edges, files 20–40 % larger (still far under 5 MB) |
 | 47 candidates | ~3 min; ranked per topic by quality score; chat-app copies and narrow crops flagged TOO SMALL for square and portrait |
 | 2 casual phone photos | see `examples/`: clear gain on a flat daylight shot; fog and snow needed `{"wb": false}` |
+| Web profile, 1 phone photo | ~8 s; master 2000×3047; 4 widths × AVIF (22–130 KB) and WebP (32–186 KB) plus a 1200 px JPEG fallback (279 KB), all under the 300 KB budget |
+| Automated tests | 21 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards); changing any correction limit makes one fail |
 
 ---
 

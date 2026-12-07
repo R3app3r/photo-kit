@@ -1,11 +1,11 @@
 ---
 name: photo-kit
-description: Batch-prepare real project photos for ads and social posts. Corrects white balance, levels, converging verticals and vibrance, exports every platform size (Google Ads 1.91:1/1:1/4:5, Business Profile 4:3, LinkedIn 4:5/1:1/1.91:1) from one master with metadata stripped, builds before/after review sheets, and renders branded LinkedIn / Business Profile cards (logo, brand colours, brand font, quiet frame). Use when the user wants photos edited, resized, straightened, or turned into post/ad creatives. Deterministic script; the model only reviews reports and writes small JSON overrides, so a small model can run it.
+description: Batch-prepare real project photos for ads and social posts. Corrects white balance, levels, converging verticals and vibrance, exports every platform size (Google Ads 1.91:1/1:1/4:5, Business Profile 4:3, LinkedIn 4:5/1:1/1.91:1) from one master with metadata stripped, builds before/after review sheets, and renders branded LinkedIn / Business Profile cards (logo, brand colours, brand font, quiet frame). Also exports website images (several widths in AVIF and WebP with a JPEG fallback, srcset strings, a byte budget). Use when the user wants photos edited, resized, straightened, turned into post/ad creatives, or prepared for a website. Deterministic script; the model only reviews reports and writes small JSON overrides, so a small model can run it.
 model: haiku
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.1"
+  version: "1.2"
 ---
 
 # photo-kit
@@ -15,7 +15,8 @@ sheets, write overrides for the few photos that need them, rerun only those, the
 Do not edit images any other way. Do not rewrite the script unless a check below fails twice.
 
 ## Setup (once per project)
-- Python 3.10+ and `pip install -r requirements.txt` (Pillow 10.1+, numpy, opencv-python-headless, fontTools, brotli).
+- Python 3.10+ and `pip install -r requirements.txt` (Pillow 10.1+, 11.2+ for AVIF; numpy, opencv-python-headless,
+  fontTools, brotli).
 - A project config (only what differs from `config.default.json`): brand logo, font file(s), colours, url, optional
   `swatch` (a REAL photo of a material the organisation uses; never a manufacturer's render, never invented texture).
   Web fonts are often split into subsets: list every file (`latin` and `latin-ext`) in `brand.font`.
@@ -23,12 +24,15 @@ Do not edit images any other way. Do not rewrite the script unless a check below
 
 ## Run
 ```
-python <skill-folder>/scripts/photo_kit.py process IN_DIR OUT_DIR --config <project config> [--overrides OUT_DIR/overrides.json] [--only stem1,stem2]
+python <skill-folder>/scripts/photo_kit.py process IN_DIR OUT_DIR --config <project config> [--overrides OUT_DIR/overrides.json] [--only stem1,stem2] [--profile platforms|web|platforms,web]
 python <skill-folder>/scripts/photo_kit.py cards OUT_DIR cards.json --config <project config>
 python <skill-folder>/scripts/photo_kit.py verify OUT_DIR
 ```
 Output: `OUT_DIR/<stem>/00_master.png` (lossless), `<platform>_<w>x<h>.jpg`, `card_<id>_<format>_<w>x<h>.jpg`;
 `manifest.csv` (file, platform, size, crop, flag), `report.json` (every decision), `_review/before_after_NN.jpg`.
+`--profile web` (website images instead of the platform sizes; `platforms,web` for both) writes
+`<stem>/web/<stem>-<width>.avif|.webp` plus one fallback `.jpg`, and `web-manifest.json` with each photo's `srcset`
+per format, `src`, `sizes`, `width`/`height` and every file's bytes. A run of one profile keeps the other's files.
 Never write OUT_DIR inside the input folder or a website's source tree. `report.json` records the source paths,
 so never publish it.
 
@@ -46,6 +50,8 @@ so never publish it.
 | fog, snow or a deliberate colour mood shifted by `wb` | override `{"wb": false}` |
 | manifest `TOO SMALL` | override `{"exclude": ["<platform id>"]}` or ask for the original file (chat-app copies are small) |
 | manifest `UPSCALED x1.0–1.25` | fine |
+| web `OVER BUDGET` | lower `web.quality` for that format or drop the widest width in the project config, rerun; tell the human if it stays over |
+| web notes `N px skipped (photo is W px wide)` | fine: widths are never upscaled; ask for a larger original if the site needs that width |
 
 2. Open the `_review` sheets once (they are small). Check: horizon and verticals straight, whites still white, no
    orange cast on wood or skin, nothing important cut off. For a bad crop, set `{"focus": [x, y]}` (0–1 of the
@@ -61,8 +67,11 @@ so never publish it.
    "fit"?: "whole", "focus"?: [x, y], "region"?: [x0, y0, x1, y1]}`. Use `"fit": "whole"` for portrait photos on
    portrait cards (nothing cropped), a `focus` point for landscape cards (`region` works as in step 2). Headlines
    come ONLY from copy the human approved; max ~45 characters so it stays on two lines.
-5. Run `verify` (must print `clean`), then report: folder path, what each platform folder is for, flags left, and
-   any photo you could not fix. The human audits everything before it goes out.
+5. Run `verify` (must print `clean`; for web files it also checks presence, pixel size and the byte budget), then
+   report: folder path, what each platform folder is for, flags left, and any photo you could not fix. For web images
+   give the `srcset`/`src`/`sizes` from `web-manifest.json`, with `width` and `height` for the `<img>` tag; the
+   site's `sizes` value is a human decision (the default `100vw` suits full-width images only). A per-photo
+   `"web_ratio": 1.5` override crops the web set to one ratio. The human audits everything before it goes out.
 
 ## Ranking a photo library (pick candidates for the human)
 Run `process` on a folder with one sub-folder per topic (`in/<topic>/...`; stems become `<topic>__<file>`). In

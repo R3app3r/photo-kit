@@ -10,7 +10,7 @@ Deterministic batch photo pipeline for marketing assets. One command produces pl
 > It is a practical everyday helper for small businesses and personal projects, not a replacement for professional photo-editing software or a retoucher. Always check the results before you publish them.
 
 ## Main description
-A Claude skill that wraps a deterministic Python script (`photo_kit.py`) for preparing real project photos for Google Ads, Google Business Profile, and LinkedIn. It handles colour correction, straightening of converging verticals, export to multiple platform sizes, metadata stripping, before/after review sheets, and optional branded post cards. All pixel decisions stay in the script; the model only reviews text reports and writes small JSON overrides.
+A Claude skill that wraps a deterministic Python script (`photo_kit.py`) for preparing real project photos for Google Ads, Google Business Profile, LinkedIn and websites. It handles colour correction, straightening of converging verticals, export to multiple platform sizes, website image sets (AVIF and WebP in several widths, with `srcset` strings and a byte budget), metadata stripping, before/after review sheets, and optional branded post cards. All pixel decisions stay in the script; the model only reviews text reports and writes small JSON overrides.
 
 ## Example
 The review sheet `process` writes for two casual phone photos (3264×2448, used as shot), with the settings in [examples/project-config.json](examples/project-config.json):
@@ -26,6 +26,7 @@ The notes under each pair are the decisions written to `report.json`. [examples/
 - Preparing Google Ads image assets (1.91:1, 1:1, 4:5) from real job photos.
 - Creating Google Business Profile post images (4:3) with light correction.
 - Generating LinkedIn feed images and branded cards with logo, brand colours, and approved headlines.
+- Website images: each photo in 480 to 1600 px widths as AVIF and WebP with a JPEG fallback, plus ready `srcset` strings in `web-manifest.json`, checked against a byte budget.
 - Straightening phone photos of rooms and furniture in bulk.
 - Cleaning compressed or re-saved JPEGs before publishing.
 - Ranking a photo library by sharpness and resolution so the best candidates surface first.
@@ -44,7 +45,7 @@ The notes under each pair are the decisions written to `report.json`. [examples/
 - Card headlines must come only from approved copy.
 
 ## Installation
-Clone into your Claude skills folder and install the dependencies (Python 3.10+):
+Clone into your Claude skills folder and install the dependencies (Python 3.10+; AVIF output needs Pillow 11.2+, which current wheels include):
 
 ```bash
 git clone https://github.com/R3app3r/photo-kit ~/.claude/skills/photo-kit
@@ -59,10 +60,13 @@ Or run the script yourself:
 
 ```bash
 python ~/.claude/skills/photo-kit/scripts/photo_kit.py process ./shoot ./shoot-out
+python ~/.claude/skills/photo-kit/scripts/photo_kit.py process ./shoot ./shoot-out --profile web   # website images
 python ~/.claude/skills/photo-kit/scripts/photo_kit.py verify ./shoot-out
 ```
 
 Add `--config my-brand.json` (logo, fonts, colours, url) for branded cards. [GUIDE.md](GUIDE.md) is the full reference: commands, config keys, overrides and card format.
+
+Tests: `python -m unittest discover -s tests` (synthetic images, about 30 s; CI runs them on Python 3.10 to 3.14, Linux and Windows). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Author
 Marton Rozsas · marton.rozsas@gmail.com  
