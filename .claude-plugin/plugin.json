@@ -1,0 +1,13 @@
+{
+  "name": "photo-kit",
+  "version": "1.2.0",
+  "description": "Batch-prepare real photos for ads, social posts and websites: colour and vertical correction, every platform size, AVIF/WebP site image sets, metadata stripped, review sheets and branded cards. Deterministic Python script; the model only reviews reports.",
+  "author": {
+    "name": "Marton Rozsas",
+    "url": "https://github.com/R3app3r"
+  },
+  "homepage": "https://github.com/R3app3r/photo-kit",
+  "repository": "https://github.com/R3app3r/photo-kit",
+  "license": "MIT",
+  "keywords": ["photos", "images", "ads", "social-media", "avif", "webp", "marketing"]
+}

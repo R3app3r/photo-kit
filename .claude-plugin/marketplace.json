@@ -1,0 +1,19 @@
+{
+  "name": "photo-kit",
+  "owner": {
+    "name": "Marton Rozsas",
+    "url": "https://github.com/R3app3r"
+  },
+  "metadata": {
+    "description": "photo-kit as a Claude Code plugin: one skill and a deterministic photo pipeline script.",
+    "version": "1.2.0"
+  },
+  "plugins": [
+    {
+      "name": "photo-kit",
+      "source": "./",
+      "description": "Deterministic batch photo prep for ads, social posts and websites.",
+      "category": "productivity"
+    }
+  ]
+}

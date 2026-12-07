@@ -7,6 +7,7 @@
 - Fixed: a pure tilt (parallel verticals leaning one way) was sheared the wrong way, so the self-check always reverted it and the photo stayed tilted. It is now corrected in both directions.
 - `--version`.
 - Tests on synthetic images (keystone, tilt, colour cast, noise, crops, platform sizes, metadata removal, determinism, overrides and reruns, cards, the web profile). CI runs them on Python 3.10 to 3.14 (Ubuntu) and 3.10 and 3.13 (Windows).
+- Packaging: Claude Code plugin (`.claude-plugin/plugin.json` and a one-plugin `marketplace.json`). One version in `SKILL.md`, the script, the manifests and this file, checked in CI; a `vX.Y.Z` tag publishes a GitHub release with that version's notes. CI actions pinned to commit SHAs, read-only permissions, Dependabot for actions and pip.
 
 ## 1.1.0
 

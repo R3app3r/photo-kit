@@ -54,6 +54,16 @@ pip install -r ~/.claude/skills/photo-kit/requirements.txt
 
 The skill is picked up when the next Claude Code session starts. Everything it needs is in this folder; no network access or API keys are used.
 
+Or install it as a Claude Code plugin (the repository is a one-plugin marketplace), then the same dependencies:
+
+```bash
+claude plugin marketplace add R3app3r/photo-kit
+claude plugin install photo-kit@photo-kit
+pip install "pillow>=10.1" numpy opencv-python-headless fonttools brotli
+```
+
+Inside Claude Code the same is `/plugin marketplace add R3app3r/photo-kit`, then `/plugin install photo-kit@photo-kit`.
+
 ## Quick start
 In Claude Code, ask for example: *"Use photo-kit to prepare the photos in ./shoot for Google Ads and LinkedIn."*  
 Or run the script yourself:

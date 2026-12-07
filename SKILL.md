@@ -5,7 +5,7 @@ model: haiku
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.2"
+  version: "1.2.0"
 ---
 
 # photo-kit
