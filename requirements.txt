@@ -1,4 +1,4 @@
-pillow>=10.1
+pillow>=13.0.0
 numpy
 opencv-python-headless
 fonttools
