@@ -14,6 +14,7 @@ Photo pipeline for ads, social posts and website images · deterministic batch p
 | `…/config.default.json` | All defaults (sizes, correction strengths, card layout) |
 | `…/GUIDE.md` | This guide |
 | `…/examples/` | A review sheet plus the config, overrides and cards files that made it |
+| `…/web/` | The browser version (section 14), published at https://r3app3r.github.io/photo-kit/ |
 | `…/tests/` | Tests on synthetic images: `python -m unittest discover -s tests` (about 30 s) |
 | project config JSON | Brand-specific overrides (logo, fonts, colours, url), deep-merged with defaults |
 | `~/.cache/photo_kit/` | Fonts converted from woff2 to ttf (made automatically) |
@@ -274,7 +275,28 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 | 47 candidates | ~3 min; ranked per topic by quality score; chat-app copies and narrow crops flagged TOO SMALL for square and portrait |
 | 3 photos (2 buildings, 1 miniature) | see `examples/`: cathedral verticals 5.1° → 0.2°, a green backdrop cast removed; the ornate square found no long edges until `{"correction": {"verticals_min_line": 0.08}}` (5.6° → 2.3°) |
 | Web profile, 1 phone photo | ~8 s; master 2000×3047; 4 widths × AVIF (22–130 KB) and WebP (32–186 KB) plus a 1200 px JPEG fallback (279 KB), all under the 300 KB budget |
-| Automated tests | 29 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards, JSON summaries, `doctor`); changing any correction limit makes one fail |
+| Browser version, the 3 example photos and one 27 MP photo | about 12 s per photo with the page in front (the CLI takes about 4 s, AVIF included); the 27 MP photo processed without memory trouble; square and miniature exports within 1 level of 255 of the CLI's on average; the cathedral straightened 4.9° → 0.3° (CLI: 5.1° → 0.5°) because OpenCV finds slightly different lines in WebAssembly |
+| Automated tests | 31 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards, JSON summaries, `doctor`, the browser page's files); changing any correction limit makes one fail |
+
+## 14. Browser version
+
+`web/` is a static page that runs `photo_kit.py` unchanged, in Pyodide (Python compiled to WebAssembly), inside a Web Worker so the page stays responsive. Photos are written to Pyodide's in-memory file system and never leave the computer. The page runs the same commands as the CLI (`process` with `--only` for reruns, `cards`, `verify`) and offers the output folder as a zip.
+
+| File | What |
+|---|---|
+| `web/index.html`, `web/style.css` | The page: photos, review, cards, download |
+| `web/app.js` | Form, previews, per-photo overrides (the crop point and box come from clicks and drags on the corrected master) |
+| `web/worker.js` | Loads Pyodide v314.0.8 and its Pillow, numpy, OpenCV, fontTools and brotli from jsDelivr, then runs the script |
+
+Differences from the CLI: no AVIF (Pyodide's Pillow has no AVIF encoder, so web exports are WebP plus the JPEG fallback); about three times slower; about 22 MB on the first visit, cached after that; one woff2 or ttf font file for cards (the CLI also takes a list of subsets). Straightening can differ by a fraction of a degree, because OpenCV finds slightly different lines in WebAssembly; the other exports are the same to within rounding.
+
+Run it locally (the page loads the script and the defaults from its own folder):
+
+```
+mkdir -p _site && cp web/* scripts/photo_kit.py config.default.json _site/ && python -m http.server -d _site 8000
+```
+
+`.github/workflows/pages.yml` builds the same folder and publishes it to GitHub Pages on every push to `main` that changes `web/`, the script or the defaults.
 
 ---
 

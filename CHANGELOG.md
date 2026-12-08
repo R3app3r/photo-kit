@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0
+
+- Browser version in `web/`, published at https://r3app3r.github.io/photo-kit/: the same `photo_kit.py` runs in the page through Pyodide, so photos stay on the computer and nothing needs installing. Process, review each photo (click for a crop point, drag a box, change a setting and rerun it), make cards with an uploaded logo and font, run `verify`, and download everything as a zip in the command-line layout with the `overrides.json` used. No AVIF there: Pyodide's Pillow has no AVIF encoder.
+- Review sheets are built from small copies made as each photo finishes, so a long batch no longer keeps every photo at full size until the end. The sheets are byte for byte the same.
+- The note for a skipped AVIF says the Pillow build has no AVIF encoder.
+- GitHub Pages workflow that publishes `web/` with the script and the defaults.
+
 ## 1.3.1
 
 - Fixed: `doctor` crashed when `brand.font` lists several files (font subsets such as `latin` and `latin-ext`); each file is now checked.

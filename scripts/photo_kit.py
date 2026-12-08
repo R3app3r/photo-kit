@@ -25,7 +25,7 @@ import numpy as np
 import cv2
 from PIL import Image, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
-__version__ = "1.3.1"
+__version__ = "1.4.0"
 HERE = Path(__file__).resolve().parent  # <skill-folder>/scripts
 DEFAULTS = HERE.parent / "config.default.json"
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
@@ -412,7 +412,7 @@ def export_web(a, stem, out, cfg, ov, rep):
     formats = [f for f in web["formats"] if f != "avif" or features.check("avif")]
     notes = [f"{x} px skipped (photo is {w} px wide)" for x in sorted(web["widths"]) if x > w]
     if len(formats) < len(web["formats"]):
-        notes.append("avif skipped: this Pillow build cannot write AVIF (Pillow 11.2+ can)")
+        notes.append("avif skipped: this Pillow build has no AVIF encoder (the official Pillow 11.2+ wheels have one)")
     fb = web.get("fallback") or {}
     fb_width = max([x for x in widths if x <= fb.get("width", w)] or [widths[0]]) if fb else None
     folder, budget, prefix = out / stem / "web", web.get("max_bytes"), web.get("url_prefix", "")
@@ -509,18 +509,23 @@ def font(cfg, size, weight=500):
     return Fonts(cfg, size, weight)
 
 
+SHEET_H = 420
+
+
+def sheet_thumb(a):
+    """A photo at review-sheet height. Made as soon as a photo is done, so a long batch keeps only small images."""
+    img = to_img(a)
+    return img.resize((round(img.width * SHEET_H / img.height), SHEET_H))
+
+
 def before_after_sheets(items, out, cfg, prefix=""):
-    H, pad = 420, 16
+    H, pad = SHEET_H, 16
     rows_per = 4
     pages = [items[i:i + rows_per] for i in range(0, len(items), rows_per)]
     f, fs = font(cfg, 22, 600), font(cfg, 17, 400)
     paths = []
     for n, page in enumerate(pages, 1):
-        blocks = []
-        for it in page:
-            b = to_img(it["before"]); aimg = to_img(it["after"])
-            b = b.resize((round(b.width * H / b.height), H)); aimg = aimg.resize((round(aimg.width * H / aimg.height), H))
-            blocks.append((it, b, aimg))
+        blocks = [(it, it["before"], it["after"]) for it in page]
         width = max(b.width + aimg.width for _, b, aimg in blocks) + pad * 3
         height = sum(H + 110 for _ in blocks) + pad
         sheet = Image.new("RGB", (width, height), "#f4f4f2")
@@ -591,7 +596,7 @@ def cmd_process(args):
         if "web" in profiles:
             web_entries[stem] = export_web(fixed, stem, out, cfg, ov, log)
         report[stem] = log
-        sheet_items.append({"stem": stem, "before": orig, "after": fixed, "log": log})
+        sheet_items.append({"stem": stem, "before": sheet_thumb(orig), "after": sheet_thumb(fixed), "log": log})
         print(f"{stem}: {log.get('verticals')} | {log.get('wb')}")
     # merge with an earlier run so --only reruns keep the other photos' rows, and a run of one profile keeps the
     # other profile's results

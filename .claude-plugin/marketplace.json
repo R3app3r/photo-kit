@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "photo-kit as a Claude Code plugin: one skill and a deterministic photo pipeline script.",
-    "version": "1.3.1"
+    "version": "1.4.0"
   },
   "plugins": [
     {

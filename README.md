@@ -9,6 +9,11 @@ Deterministic batch photo pipeline for marketing assets. One command produces pl
 >
 > It is a practical everyday helper for small businesses and personal projects, not a replacement for professional photo-editing software or a retoucher. Always check the results before you publish them.
 
+## In the browser
+[r3app3r.github.io/photo-kit](https://r3app3r.github.io/photo-kit/) runs the same script inside the page (through [Pyodide](https://pyodide.org/)), so nothing needs installing and the photos are not uploaded anywhere. Choose photos, review each one (click for a crop point, drag a box, change a setting, rerun it), add branded cards, and download a zip with the same folders as the command-line output plus the `overrides.json` you made, ready for a rerun with the script.
+
+Compared with the command-line version: no AVIF website images (the browser's Pillow has no AVIF encoder), about three times slower (around 12 s per photo), about 22 MB to download on the first visit, and a straightened photo can come out a fraction of a degree different, because OpenCV finds slightly different lines in WebAssembly. The other exports match the command-line ones to within rounding. More in [GUIDE.md](GUIDE.md#14-browser-version).
+
 ## Main description
 A Claude skill that wraps a deterministic Python script (`photo_kit.py`) for preparing real project photos for Google Ads, Google Business Profile, LinkedIn and websites. It handles colour correction, straightening of converging verticals, export to multiple platform sizes, website image sets (AVIF and WebP in several widths, with `srcset` strings and a byte budget), metadata stripping, before/after review sheets, and optional branded post cards. All pixel decisions stay in the script; the model only reviews text reports and writes small JSON overrides.
 

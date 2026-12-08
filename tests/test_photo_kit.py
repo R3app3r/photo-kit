@@ -446,5 +446,25 @@ class WebProfile(TempDir):
         self.assertNotEqual(code, 0)
 
 
+class WebPage(unittest.TestCase):
+    """web/: the page's own files exist, the worker fetches files the Pages build copies, one Pyodide version."""
+
+    def test_files_and_pyodide_version(self):
+        web = REPO / "web"
+        html = (web / "index.html").read_text(encoding="utf-8")
+        linked = re.findall(r'(?:src|href)="([\w.-]+\.(?:js|css))"', html)
+        self.assertEqual(sorted(linked), ["app.js", "style.css"])
+        for name in linked:
+            self.assertTrue((web / name).is_file(), name)
+        worker = (web / "worker.js").read_text(encoding="utf-8")
+        self.assertEqual(len(set(re.findall(r"pyodide/(v[\d.]+)/", worker))), 1)
+        fetched = re.findall(r'fetch\("([\w.]+)"\)', worker)
+        self.assertEqual(sorted(fetched), ["config.default.json", "photo_kit.py"])
+
+    def test_sheet_thumb_height(self):
+        img = pk.sheet_thumb(np.zeros((300, 600, 3), np.float32))
+        self.assertEqual(img.size, (pk.SHEET_H * 2, pk.SHEET_H))
+
+
 if __name__ == "__main__":
     unittest.main()

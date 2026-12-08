@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>photo-kit in the browser</title>
+<meta name="description" content="Correct photos and export every Google Ads, Business Profile and LinkedIn size in the browser. The photos stay on your computer.">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <h1>photo-kit</h1>
+  <p>Straightens converging verticals, corrects white balance and levels, and exports every Google Ads, Business Profile and LinkedIn size from each photo, with the metadata removed. It runs <a href="https://github.com/R3app3r/photo-kit">the same Python script</a> as the command-line version, inside this page: your photos are not uploaded anywhere.</p>
+  <p id="status" role="status">Starting</p>
+</header>
+
+<main>
+  <section id="step-photos">
+    <h2>1. Photos</h2>
+    <label class="drop" id="drop">
+      <input type="file" id="pick" accept=".jpg,.jpeg,.png,.webp,.tif,.tiff" multiple>
+      <span>Choose photos or drop them here (JPEG, PNG, WebP, TIFF). Originals work best, not copies from a chat app.</span>
+    </label>
+    <ul id="picked"></ul>
+    <fieldset class="profiles">
+      <legend>Export</legend>
+      <label><input type="checkbox" id="p-platforms" checked> Ad and social sizes (7 per photo)</label>
+      <label><input type="checkbox" id="p-web"> Website images: 480 to 1600 px wide, WebP with a JPEG fallback</label>
+    </fieldset>
+    <details>
+      <summary>Settings (JSON)</summary>
+      <p>Anything from <a href="https://github.com/R3app3r/photo-kit/blob/main/config.default.json">config.default.json</a> you want to change, for example <code>{"jpeg_quality": 90}</code>. Brand colours and files are set in step 3.</p>
+      <textarea id="extra" rows="5" spellcheck="false">{}</textarea>
+    </details>
+    <p class="actions">
+      <button id="run" disabled>Process photos</button>
+      <button id="reset" type="button" class="quiet">Start over</button>
+    </p>
+    <pre id="log" hidden></pre>
+  </section>
+
+  <section id="step-review" hidden>
+    <h2>2. Review</h2>
+    <p>Each photo shows the original and the corrected master, with the decisions the script made. Click the corrected photo to set the point every crop keeps in view, or drag a box that every crop must stay inside. Change a setting, then rerun that photo.</p>
+    <div id="photos"></div>
+    <details id="sheets-box">
+      <summary>Review sheets</summary>
+      <div id="sheets"></div>
+    </details>
+    <details>
+      <summary>overrides.json (the same file the command-line version reads)</summary>
+      <pre id="ov-json">{}</pre>
+    </details>
+  </section>
+
+  <section id="step-cards" hidden>
+    <h2>3. Branded cards (optional)</h2>
+    <p>Each photo with a card headline gets a LinkedIn portrait card, a LinkedIn square card and a Business Profile card. Use approved text only.</p>
+    <div class="brand">
+      <label>Logo (PNG with transparency, or dark on white) <input type="file" id="logo" accept=".png,.jpg,.jpeg,.webp"></label>
+      <label>Font (TTF, OTF or WOFF2) <input type="file" id="font" accept=".ttf,.otf,.woff,.woff2"></label>
+      <label>Band colour <input type="color" id="c-primary"></label>
+      <label>Text on the band <input type="color" id="c-on_primary"></label>
+      <label>Accent <input type="color" id="c-accent"></label>
+      <label>Light accent <input type="color" id="c-accent_light"></label>
+      <label>Frame <input type="color" id="c-background"></label>
+      <label>Website shown under the headline <input type="text" id="url" placeholder="example.com"></label>
+    </div>
+    <p class="actions"><button id="make-cards">Make cards</button></p>
+    <div id="cards" class="thumbs"></div>
+  </section>
+
+  <section id="step-download" hidden>
+    <h2>4. Download</h2>
+    <p id="verify"></p>
+    <p class="actions"><button id="download">Download everything (.zip)</button></p>
+    <p class="note">The zip has the same folders as the command-line output, plus the overrides, cards and settings used. Keep <code>report.json</code> to yourself: it lists the original file names.</p>
+  </section>
+</main>
+
+<footer>
+  <p id="versions"></p>
+  <p>AVIF website images need the <a href="https://github.com/R3app3r/photo-kit#installation">command-line version</a>: the Pillow build in the browser cannot write AVIF. Python runs in the page through <a href="https://pyodide.org/">Pyodide</a>, loaded from jsDelivr.</p>
+</footer>
+</body>
+</html>
