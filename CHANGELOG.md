@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1
+
+- Fixed: `doctor` crashed when `brand.font` lists several files (font subsets such as `latin` and `latin-ext`); each file is now checked.
+- SKILL.md: a `skipped (N lines)` result on a facade or furniture whose edges clearly lean is worth a `verticals_min_line` override, as in the README example.
+
 ## 1.3.0
 
 - `doctor`: Python and library versions, AVIF and WebP support, brand files and the age of the platform sizes. Problems exit 1; warnings (no AVIF, a missing brand file, sizes checked more than 6 months ago) do not.

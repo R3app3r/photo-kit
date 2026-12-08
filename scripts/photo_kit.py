@@ -25,7 +25,7 @@ import numpy as np
 import cv2
 from PIL import Image, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 HERE = Path(__file__).resolve().parent  # <skill-folder>/scripts
 DEFAULTS = HERE.parent / "config.default.json"
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
@@ -810,11 +810,13 @@ def cmd_doctor(args):
     if not info["webp"]:
         problems.append("this Pillow build cannot write WebP: reinstall Pillow from the official wheels")
     for key in ("logo", "font", "swatch"):
-        p = rel(cfg, cfg.get("brand", {}).get(key))
-        if p and not p.exists():
-            warnings.append(f"brand.{key} not found: {p}")
-        elif p and key == "font" and p.suffix.lower() in (".woff", ".woff2") and not info["fonttools"]:
-            problems.append("brand.font is a woff/woff2 file: pip install fonttools brotli")
+        vals = cfg.get("brand", {}).get(key) or []
+        for v in [vals] if isinstance(vals, str) else vals:   # brand.font may list several subset files
+            p = rel(cfg, v)
+            if p and not p.exists():
+                warnings.append(f"brand.{key} not found: {p}")
+            elif p and key == "font" and p.suffix.lower() in (".woff", ".woff2") and not info["fonttools"]:
+                problems.append("brand.font is a woff/woff2 file: pip install fonttools brotli")
     checked = str(cfg.get("platforms_checked") or "")
     today = datetime.date.fromisoformat(args.today) if args.today else datetime.date.today()
     info["platforms_checked"] = checked or None

@@ -353,6 +353,9 @@ class Doctor(TempDir):
         cfg.write_text(json.dumps({"brand": {"logo": "nope/logo.png"}}), encoding="utf-8")
         code, d = self.doctor("--config", cfg)
         self.assertTrue(any(w.startswith("brand.logo not found") for w in d["warnings"]))
+        cfg.write_text(json.dumps({"brand": {"font": ["a-latin.woff2", "b-latin-ext.woff2"]}}), encoding="utf-8")
+        code, d = self.doctor("--config", cfg)   # a list of font subsets: each file checked
+        self.assertEqual(len([w for w in d["warnings"] if w.startswith("brand.font not found")]), 2)
         bad = self.tmp / "bad.json"
         bad.write_text("{not json", encoding="utf-8")
         self.assertEqual(run("doctor", "--config", bad)[0], 2)
