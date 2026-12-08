@@ -11,3 +11,5 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
+    # requirements are minimums: only raise one when the current range no longer allows the new release
+    versioning-strategy: increase-if-necessary
