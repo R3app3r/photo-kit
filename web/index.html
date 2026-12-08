@@ -19,8 +19,8 @@
   <section id="step-photos">
     <h2>1. Photos</h2>
     <label class="drop" id="drop">
-      <input type="file" id="pick" accept=".jpg,.jpeg,.png,.webp,.tif,.tiff" multiple>
-      <span>Choose photos or drop them here (JPEG, PNG, WebP, TIFF). Originals work best, not copies from a chat app.</span>
+      <input type="file" id="pick" accept=".jpg,.jpeg,.png,.webp,.tif,.tiff,.heic,.heif" multiple>
+      <span>Choose photos or drop them here (JPEG, PNG, WebP, TIFF, HEIC). Originals work best, not copies from a chat app.</span>
     </label>
     <ul id="picked"></ul>
     <fieldset class="profiles">
@@ -59,7 +59,7 @@
     <p>Each photo with a card headline gets a LinkedIn portrait card, a LinkedIn square card and a Business Profile card. Use approved text only.</p>
     <div class="brand">
       <label>Logo (PNG with transparency, or dark on white) <input type="file" id="logo" accept=".png,.jpg,.jpeg,.webp"></label>
-      <label>Font (TTF, OTF or WOFF2) <input type="file" id="font" accept=".ttf,.otf,.woff,.woff2"></label>
+      <label>Font (TTF, OTF or WOFF2; without one, Noto Sans) <input type="file" id="font" accept=".ttf,.otf,.woff,.woff2"></label>
       <label>Band colour <input type="color" id="c-primary"></label>
       <label>Text on the band <input type="color" id="c-on_primary"></label>
       <label>Accent <input type="color" id="c-accent"></label>

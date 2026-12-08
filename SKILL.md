@@ -48,7 +48,7 @@ so never publish it.
 | `verticals: keystone ... lean A -> B` with B < 1 | fine |
 | `verticals: skipped (needs X deg > max)` | look at that row of the sheet; if walls clearly lean, override `{"correction": {"verticals_max_deg": X+1}}`, rerun, and check the result looks natural; if not, remove the override and note it for the human |
 | a pure tilt the detector missed | override `{"rotate": d}` (degrees, + = clockwise) |
-| `verticals: reverted` / `skipped (N lines)` | fine (no strong verticals, e.g. people, panoramas) |
+| `verticals: reverted` / `skipped (N lines)` / `already straight` | fine (no strong verticals, e.g. people, panoramas, curved stairs; or the gain would not pay for the crop) |
 | `skipped (N lines)` on furniture or a building whose edges clearly lean | ornament or handles break the edges up: override `{"correction": {"verticals_min_line": 0.08}}`, rerun, check the sheet |
 | people in the photo and vertical correction applied | look at the sheet; if faces or bodies look stretched, override `{"verticals": false}` |
 | `wb: skipped` | fine unless the sheet shows a colour cast; then tell the human (do not guess gains) |

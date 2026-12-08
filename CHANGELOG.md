@@ -6,6 +6,13 @@
 - Review sheets are built from small copies made as each photo finishes, so a long batch no longer keeps every photo at full size until the end. The sheets are byte for byte the same.
 - The note for a skipped AVIF says the Pillow build has no AVIF encoder.
 - GitHub Pages workflow that publishes `web/` with the script and the defaults.
+- Fixed: card text without `brand.font` drew every accented letter (á, ő, č ...) as a box, because Pillow's own font has ASCII only. Cards now fall back to a system font (Noto Sans, DejaVu Sans, Liberation Sans, Arial or Segoe UI; Noto Sans in the browser), and `cards` and `doctor` warn about any letter no font has.
+- Fixed: an empty or missing input folder, a folder of HEIC files only, or an `--only` that matches nothing ended in a traceback with exit 1; they now stop with a message and exit 2, as documented.
+- Fixed: an output folder inside the input folder is refused (the next run would have processed its own exports).
+- Fixed: straightening kept crops that bought almost nothing (a curved stair lost 19 % of its width for 0.2°). A mean lean under `verticals_min_gain` (0.5°) is left alone, a correction must remove at least that and `verticals_min_gain_share` (30 %) of the lean, and the crop limit is the `verticals_max_crop` key. A result with no lines left to check is reverted.
+- Fixed: typos in the config or overrides were ignored silently, and a wrong type (`"rotate": "abc"`) crashed. Unknown keys and photos now warn with the nearest known name; wrong types exit 2. Unreadable overrides and cards files exit 2 too.
+- Fixed: `--only` and overrides now accept a photo's file name with or without its extension as well as its report name, so `WA_13.52.03.jpeg` matches as `WA_13.52.03`; a name that matches nothing stops with the list of names.
+- HEIC and HEIF photos are read when pillow-heif is installed (optional, also in the browser); without it they are skipped with a warning instead of silently.
 
 ## 1.3.1
 

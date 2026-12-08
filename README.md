@@ -56,6 +56,7 @@ Clone into your Claude skills folder and install the dependencies (Python 3.10+;
 ```bash
 git clone https://github.com/R3app3r/photo-kit ~/.claude/skills/photo-kit
 pip install -r ~/.claude/skills/photo-kit/requirements.txt
+pip install pillow-heif   # optional: read HEIC photos (iPhone originals)
 ```
 
 The skill is picked up when the next Claude Code session starts. Everything it needs is in this folder; no network access or API keys are used.

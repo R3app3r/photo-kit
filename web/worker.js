@@ -3,6 +3,11 @@
 import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
 
 const PACKAGES = ["numpy", "opencv-python", "pillow", "fonttools", "brotli"];
+// Card text needs a font with accented letters (Pillow's own has ASCII only). photo_kit.py looks for Noto Sans
+// in the usual font folders, so it goes into one of them. Pinned to one commit of the Noto project's site.
+const NOTO = "https://cdn.jsdelivr.net/gh/notofonts/notofonts.github.io@265bd13935d6ceead9fd47043e435612dccb7efa/fonts/NotoSans/hinted/ttf/";
+const NOTO_FILES = ["NotoSans-Regular.ttf", "NotoSans-SemiBold.ttf"];
+let heifLoaded = false;
 
 const GLUE = `
 import io, json, os, shutil, sys, time, zipfile
@@ -130,11 +135,16 @@ async function init() {
   py.setStdout({ batched: (line) => post({ type: "log", line }) });
   py.setStderr({ batched: (line) => post({ type: "log", line, error: true }) });
   post({ type: "status", text: "Loading Pillow, numpy and OpenCV" });
+  const fonts = Promise.all(NOTO_FILES.map((n) => fetch(NOTO + n).then((r) => r.ok ? r.arrayBuffer() : null)));
   await py.loadPackage(PACKAGES, { messageCallback: () => {} });
   const [script, config] = await Promise.all([
     fetch("photo_kit.py").then((r) => r.text()),
     fetch("config.default.json").then((r) => r.text()),
   ]);
+  py.FS.mkdirTree("/usr/share/fonts/truetype/noto");
+  (await fonts).forEach((buf, i) => {
+    if (buf) py.FS.writeFile("/usr/share/fonts/truetype/noto/" + NOTO_FILES[i], new Uint8Array(buf));
+  });
   py.FS.mkdirTree("/kit/scripts");
   py.FS.writeFile("/kit/scripts/photo_kit.py", script);
   py.FS.writeFile("/kit/config.default.json", config);
@@ -149,7 +159,12 @@ function writeText(path, text) {
 
 const handlers = {
   init,
-  addFiles({ files }) {
+  async addFiles({ files }) {
+    if (!heifLoaded && files.some((f) => /\.hei[cf]$/i.test(f.name))) {
+      post({ type: "status", text: "Loading the HEIC reader" });
+      await py.loadPackage(["pillow-heif"], { messageCallback: () => {} });
+      heifLoaded = true;
+    }
     for (const f of files) py.FS.writeFile("/work/in/" + f.name, new Uint8Array(f.bytes));
     return { added: files.length };
   },

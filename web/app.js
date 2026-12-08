@@ -138,7 +138,7 @@ function showOverrides() {
 
 function addPicked(fileList) {
   for (const f of fileList) {
-    if (!/\.(jpe?g|png|webp|tiff?)$/i.test(f.name)) continue;
+    if (!/\.(jpe?g|png|webp|tiff?|hei[cf])$/i.test(f.name)) continue;
     state.picked.set(f.name, f);
   }
   renderPicked();
@@ -178,9 +178,11 @@ async function runProcess(only) {
     storeFiles(res.sheets);
     state.report = res.report;
     state.web = res.web.images || {};
-    if (res.code) throw new Error(`photo_kit.py stopped with exit code ${res.code}; see the log above.`);
+    if (res.code) throw new Error("photo_kit.py stopped: the reason is in the log above.");
     const n = only ? 1 : Object.keys(res.report).length;
-    setStatus(`Done: ${n} photo${n === 1 ? "" : "s"} in ${res.seconds.toFixed(1)} s.`);
+    const warned = $("#log").textContent.split(/\r?\n/).filter((l) => l.startsWith("warning:")).length;
+    setStatus(`Done: ${n} photo${n === 1 ? "" : "s"} in ${res.seconds.toFixed(1)} s` +
+      (warned ? `, ${warned} warning${warned === 1 ? "" : "s"} in the log.` : "."));
     renderReview(only);
     renderSheets(Object.keys(res.sheets));
     await runVerify();

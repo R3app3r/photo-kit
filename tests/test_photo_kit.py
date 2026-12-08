@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -444,6 +445,113 @@ class WebProfile(TempDir):
     def test_bad_profile(self):
         code, _ = self.process("--profile", "print")
         self.assertNotEqual(code, 0)
+
+
+class Inputs(TempDir):
+    """Bad input stops with exit 2 and a message; typos warn. Each case once crashed or was ignored silently."""
+
+    def setUp(self):
+        super().setUp()
+        self.src = self.tmp / "in"
+        self.src.mkdir()
+        pk.to_img(scene(400, 300)).save(self.src / "WA_13.52.03.jpeg")
+
+    def process(self, *extra, src=None, out=None):
+        code, text = run("process", src or self.src, out or self.tmp / "out", "--config", self.config(), "--json",
+                         *extra)
+        return code, (json.loads(text) if code == 0 else None)
+
+    def overrides(self, data):
+        path = self.tmp / "overrides.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_nothing_to_process(self):
+        (self.tmp / "empty").mkdir()
+        self.assertEqual(self.process(src=self.tmp / "empty")[0], 2)
+        self.assertEqual(self.process(src=self.tmp / "missing")[0], 2)
+        (self.tmp / "heic").mkdir()
+        (self.tmp / "heic" / "IMG_1.HEIC").write_bytes(b"not read")
+        with mock.patch.object(pk, "heif_support", return_value=False):
+            self.assertEqual(self.process(src=self.tmp / "heic")[0], 2)
+            (self.tmp / "heic" / "IMG_2.jpg").write_bytes((self.src / "WA_13.52.03.jpeg").read_bytes())
+            code, s = self.process(src=self.tmp / "heic")
+        self.assertEqual(code, 0)
+        self.assertTrue(any("HEIC" in w for w in s["warnings"]))
+
+    def test_output_inside_input(self):
+        self.assertEqual(self.process(out=self.src / "out")[0], 2)
+        self.assertEqual(self.process(out=self.src)[0], 2)
+
+    def test_only_accepts_file_and_report_names(self):
+        for name in ("WA_13.52.03", "WA_13.52.03.jpeg", "WA_13-52-03", "wa_13.52.03"):
+            with self.subTest(only=name):
+                code, s = self.process("--only", name)
+                self.assertEqual((code, s["processed"]), (0, ["WA_13-52-03"]))
+        self.assertEqual(self.process("--only", "kitchen")[0], 2)
+
+    def test_overrides_checked(self):
+        code, s = self.process("--overrides", self.overrides(
+            {"WA_13.52.03": {"verticals": False, "rotat": 2, "correction": {"verticals_min_lin": 0.08}},
+             "squre": {}}))
+        self.assertEqual(code, 0)
+        text = " ".join(s["warnings"])
+        for part in ("'rotat'", "did you mean 'rotate'", "verticals_min_lin", "'squre'"):
+            self.assertIn(part, text)
+        report = json.loads((self.tmp / "out" / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["WA_13-52-03"]["verticals"], "off")   # keyed by the file name, still applied
+        for bad in ({"rotate": "abc"}, {"focus": [2, 0.5]}, {"wb": "no"}, {"correction": {"vibrance": "high"}}):
+            with self.subTest(override=bad):
+                self.assertEqual(self.process("--overrides", self.overrides({"WA_13-52-03": bad}))[0], 2)
+
+    def test_config_checked(self):
+        cfg = self.tmp / "typo.json"
+        cfg.write_text(json.dumps({"correction": {"vibrence": 0.2}}), encoding="utf-8")
+        code, text = run("process", self.src, self.tmp / "out", "--config", cfg, "--json")
+        self.assertEqual(code, 0)
+        self.assertIn("did you mean 'vibrance'", " ".join(json.loads(text)["warnings"]))
+        cfg.write_text(json.dumps({"jpeg_quality": "high"}), encoding="utf-8")
+        self.assertEqual(run("process", self.src, self.tmp / "out", "--config", cfg)[0], 2)
+
+    @unittest.skipUnless(pk.heif_support(), "pillow-heif not installed")
+    def test_heic_is_read(self):
+        pk.to_img(scene(400, 300)).save(self.src / "phone.heic", format="HEIF", quality=90)
+        code, s = self.process()
+        self.assertEqual(code, 0)
+        self.assertIn("phone", s["processed"])
+        self.assertEqual(run("verify", self.tmp / "out")[0], 0)
+
+
+class CardText(TempDir):
+    """Pillow's own font has ASCII only: accented letters need a brand font or a system font, or they are boxes."""
+    TEXT = "Árvíztűrő tükörfúrógép, čćđšž"
+
+    def test_system_font_covers_accents(self):
+        if not pk.system_font():
+            self.skipTest("no system font from SYSTEM_FONTS on this machine")
+        self.assertEqual(pk.font(CFG, 30, 600).missing(self.TEXT), [])
+
+    def test_missing_letters_warn(self):
+        with mock.patch.dict(pk._SYSFONT, {False: None, True: None}):
+            self.assertIn("ő", pk.font(CFG, 30, 600).missing(self.TEXT))
+            code, text = run("doctor", "--json")
+            self.assertTrue(any("boxes" in w for w in json.loads(text)["warnings"]))
+
+
+class StraighteningGuard(unittest.TestCase):
+    """A crop must buy a clear gain: a curved stair once lost a fifth of its width for 0.2 degrees."""
+
+    def test_already_straight(self):
+        log = {}
+        out = pk.verticals(facade(tilt=0.004), CORR, log)   # about 0.2 degrees
+        self.assertIn("already straight", log["verticals"])
+        self.assertEqual(out.shape, (1600, 1200, 3))
+
+    def test_small_gain_is_reverted(self):
+        log = {}
+        pk.verticals(facade(0.8), {**CORR, "verticals_min_gain_share": 1.0}, log)   # demands a perfect result
+        self.assertIn("reverted", log["verticals"])
+        self.assertIn("a gain under", log["verticals"])
 
 
 class WebPage(unittest.TestCase):

@@ -51,7 +51,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt pillow-heif   # pillow-heif is optional; installed so the HEIC test runs
       - name: Show library versions
         run: python -c "import PIL, numpy, cv2; from PIL import features; print('Pillow', PIL.__version__, 'AVIF', features.check('avif'), '| numpy', numpy.__version__, '| OpenCV', cv2.__version__)"
       - name: Run tests

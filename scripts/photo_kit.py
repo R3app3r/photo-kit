@@ -29,9 +29,11 @@ __version__ = "1.4.0"
 HERE = Path(__file__).resolve().parent  # <skill-folder>/scripts
 DEFAULTS = HERE.parent / "config.default.json"
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
+HEIF_EXTS = {".heic", ".heif"}   # iPhone originals; read when pillow-heif is installed
 PROFILES = ("platforms", "web")
 WEB_EXT = {"avif": ".avif", "webp": ".webp", "jpeg": ".jpg"}
 WEB_MANIFEST = "web-manifest.json"
+WARNINGS = []   # this run's warnings: printed on stderr and listed in the --json summary
 
 
 # ---------------------------------------------------------------- config
@@ -49,18 +51,120 @@ def usage_error(msg):
     sys.exit(2)
 
 
+def warn(msg):
+    WARNINGS.append(msg)
+    sys.stderr.write(f"warning: {msg}\n")
+
+
+def did_you_mean(word, options):
+    import difflib
+    close = difflib.get_close_matches(str(word), [str(o) for o in options], n=1)
+    return f" (did you mean '{close[0]}'?)" if close else ""
+
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def check_config(user, defaults, where, label="config"):
+    """Typos warn (the key would be ignored); a wrong type is an error, because the run would crash or mislead later.
+    `platforms` and `card_formats` are free-form lists and maps, so only their values' types are not checked."""
+    for key, val in user.items():
+        if key.startswith("_"):
+            continue
+        path = f"{where}.{key}" if where else key
+        if key not in defaults:
+            warn(f"{label}: unknown key '{path}' is ignored{did_you_mean(key, defaults)}")
+            continue
+        ref = defaults[key]
+        if key in ("platforms", "card_formats"):
+            continue
+        if isinstance(ref, dict):
+            if not isinstance(val, dict):
+                usage_error(f"{label}: '{path}' must be an object, got {val!r}")
+            check_config(val, ref, path, label)
+        elif isinstance(ref, bool):
+            if not isinstance(val, bool):
+                usage_error(f"{label}: '{path}' must be true or false, got {val!r}")
+        elif is_num(ref) and not is_num(val):
+            usage_error(f"{label}: '{path}' must be a number, got {val!r}")
+
+
 def load_config(path):
     cfg = json.loads(DEFAULTS.read_text(encoding="utf-8"))
     if path:
         p = Path(path)
         try:
-            cfg = deep_merge(cfg, json.loads(p.read_text(encoding="utf-8")))
+            user = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             usage_error(f"cannot read the config {p}: {e}")
+        if not isinstance(user, dict):
+            usage_error(f"the config {p} must be a JSON object")
+        check_config(user, cfg, "")
+        cfg = deep_merge(cfg, user)
         cfg["_base"] = str(p.parent)   # relative brand paths resolve against the project config
     else:
         cfg["_base"] = str(Path.cwd())
     return cfg
+
+
+OVERRIDE_KEYS = ("skip", "exclude", "web_ratio", "focus", "region", "rotate", "verticals", "wb", "vibrance",
+                 "correction")
+
+
+def check_overrides(ovs, cfg, stems):
+    """overrides.json: unknown photos and keys warn (they would be ignored); wrong values stop the run (exit 2)."""
+    if not isinstance(ovs, dict):
+        usage_error("overrides must be a JSON object: {\"photo-name\": {...}}")
+    corr = cfg["correction"]
+    ids = [p["id"] for p in cfg["platforms"]]
+    for stem, ov in ovs.items():
+        if stem.startswith("_"):
+            continue
+        if stem.lower() not in {s.lower() for s in stems}:
+            warn(f"overrides: no photo named '{stem}' in this run{did_you_mean(stem, stems)}")
+        if not isinstance(ov, dict):
+            usage_error(f"overrides for '{stem}' must be an object, got {ov!r}")
+        bad = lambda key, what: usage_error(f"overrides for '{stem}': {key} must be {what}, got {ov[key]!r}")
+        for key in ov:
+            if key not in OVERRIDE_KEYS:
+                warn(f"overrides for '{stem}': unknown key '{key}' is ignored{did_you_mean(key, OVERRIDE_KEYS)}")
+        for key in ("skip", "verticals", "wb"):
+            if key in ov and not isinstance(ov[key], bool):
+                bad(key, "true or false")
+        for key in ("rotate", "vibrance", "web_ratio"):
+            if key in ov and not is_num(ov[key]):
+                bad(key, "a number")
+        if "web_ratio" in ov and ov["web_ratio"] <= 0:
+            bad("web_ratio", "above 0")
+        if "focus" in ov and not (isinstance(ov["focus"], list) and len(ov["focus"]) == 2
+                                  and all(is_num(v) and 0 <= v <= 1 for v in ov["focus"])):
+            bad("focus", "[x, y] with both between 0 and 1")
+        if "region" in ov and not (isinstance(ov["region"], list) and len(ov["region"]) == 4
+                                   and all(is_num(v) for v in ov["region"])):
+            bad("region", "[x0, y0, x1, y1] between 0 and 1")
+        if "exclude" in ov:
+            if not isinstance(ov["exclude"], list):
+                bad("exclude", "a list of platform ids")
+            for pid in ov["exclude"]:
+                if pid not in ids:
+                    warn(f"overrides for '{stem}': exclude names no platform '{pid}'{did_you_mean(pid, ids)}")
+        if "correction" in ov:
+            if not isinstance(ov["correction"], dict):
+                bad("correction", "an object")
+            check_config(ov["correction"], corr, "correction", f"overrides for '{stem}'")
+
+
+def heif_support():
+    """Registers the HEIC/HEIF reader when pillow-heif is installed; False when it is not."""
+    try:
+        import pillow_heif
+    except ImportError:
+        return False
+    # in the browser (Pyodide) libheif cannot start threads: decode on the calling thread there
+    threads = 0 if sys.platform == "emscripten" else pillow_heif.options.DECODE_THREADS
+    pillow_heif.register_heif_opener(decode_threads=threads)
+    return True
 
 
 def rel(cfg, p):
@@ -211,6 +315,9 @@ def verticals(a, c, log, force=None):
         log["verticals"] = f"skipped ({len(lines)} vertical lines found)"
         return a
     before = float(np.average([abs(l[5]) for l in lines], weights=[l[4] for l in lines]))
+    if before < c["verticals_min_gain"]:   # a fraction of a degree is not worth a crop
+        log["verticals"] = f"skipped (already straight: mean lean {before:.2f} deg)"
+        return a
     vp = vanishing_point(lines, w, h)
     cx, cy = w / 2, h / 2
     if vp is None or abs(vp[1]) > 1e6:
@@ -247,19 +354,23 @@ def verticals(a, c, log, force=None):
     x0, x1 = math.ceil(max(tl[0], bl[0])), math.floor(min(tr[0], br[0]))
     y0, y1 = math.ceil(max(tl[1], tr[1])), math.floor(min(bl[1], br[1]))
     crop = warped[y0:y1, x0:x1]
-    if crop.size == 0 or crop.shape[0] < 0.8 * h or crop.shape[1] < 0.8 * w:
-        log["verticals"] = f"skipped ({kind}: would crop more than 20%)"
+    max_crop = c["verticals_max_crop"]
+    if crop.size == 0 or crop.shape[0] < (1 - max_crop) * h or crop.shape[1] < (1 - max_crop) * w:
+        log["verticals"] = f"skipped ({kind}: would crop more than {max_crop:.0%})"
         return a
-    # self-check: the correction must make the verticals straighter, otherwise keep the original
+    # self-check: the verticals must get clearly straighter, enough to pay for the crop; otherwise keep the original
     after_lines = detect_vertical_lines((luma(np.clip(crop, 0, 1)) * 255).astype(np.uint8), c)
-    if after_lines:
-        after = float(np.average([abs(l[5]) for l in after_lines], weights=[l[4] for l in after_lines]))
-        if after >= before:
-            log["verticals"] = f"reverted ({kind}: mean lean {before:.2f} -> {after:.2f} deg)"
-            return a
-        log["verticals"] = f"{kind}; mean lean {before:.2f} -> {after:.2f} deg; kept {crop.shape[1]}x{crop.shape[0]}"
-    else:
-        log["verticals"] = f"{kind}; no lines to re-check"
+    if not after_lines:
+        log["verticals"] = f"reverted ({kind}: no lines left to check the result)"
+        return a
+    after = float(np.average([abs(l[5]) for l in after_lines], weights=[l[4] for l in after_lines]))
+    need = max(c["verticals_min_gain"], c["verticals_min_gain_share"] * before)
+    if before - after < need:
+        log["verticals"] = f"reverted ({kind}: mean lean {before:.2f} -> {after:.2f} deg, a gain under {need:.2f} deg)"
+        return a
+    lost = max(0.0, 1 - min(crop.shape[1] / w, crop.shape[0] / h))
+    log["verticals"] = (f"{kind}; mean lean {before:.2f} -> {after:.2f} deg; kept {crop.shape[1]}x{crop.shape[0]} "
+                        f"({lost:.0%} cropped)")
     return np.clip(crop, 0, 1)
 
 
@@ -465,17 +576,63 @@ def _ttf(fp):
     return fp, _CMAPS[str(fp)]
 
 
+# Used when brand.font is not set, or lacks a character. Pillow's built-in font (Aileron) has ASCII only, so
+# without one of these every accented letter (á, ő, č ...) would be drawn as a box.
+SYSTEM_FONTS = {
+    False: ["NotoSans-Regular.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "Arial.ttf", "segoeui.ttf"],
+    True: ["NotoSans-SemiBold.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf",
+           "Arial Bold.ttf", "arialbd.ttf", "segoeuib.ttf"],
+}
+FONT_DIRS = ["%WINDIR%/Fonts", "%LOCALAPPDATA%/Microsoft/Windows/Fonts", "/usr/share/fonts", "/usr/local/share/fonts",
+             "~/.local/share/fonts", "~/.fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts",
+             "~/Library/Fonts"]
+LATIN_SAMPLE = "áéíóöőúüűÁÉÍÓÖŐÚÜŰàâçèêëîïôùûñäßčćđšžłńśźżășț"
+_SYSFONT = {}
+
+
+def system_font(bold=False):
+    """The first font of SYSTEM_FONTS found on this computer (cached), or None."""
+    if bold not in _SYSFONT:
+        index = {}
+        for d in FONT_DIRS:
+            d = Path(os.path.expanduser(os.path.expandvars(d)))
+            if "%" in str(d) or not d.is_dir():
+                continue
+            for f in d.rglob("*"):
+                if f.suffix.lower() in (".ttf", ".otf"):
+                    index.setdefault(f.name.lower(), f)
+        found = next((index[n.lower()] for n in SYSTEM_FONTS[bold] if n.lower() in index), None)
+        _SYSFONT[bold] = found if found or not bold else system_font(False)
+    return _SYSFONT[bold]
+
+
+def _default_font(size):
+    """Pillow's built-in font and the characters it has (cached)."""
+    ft = ImageFont.load_default(size=size)
+    if "_builtin" not in _CMAPS:
+        try:
+            from fontTools.ttLib import TTFont
+            _CMAPS["_builtin"] = set(TTFont(io.BytesIO(ft.font_bytes)).getBestCmap())
+        except Exception:
+            _CMAPS["_builtin"] = None
+    return ft, _CMAPS["_builtin"]
+
+
 class Fonts:
     """A font stack: web fonts are often split into subsets (latin / latin-ext), so each character is drawn with
-    the first file that has it."""
+    the first file that has it. After the brand fonts come a system font with wide coverage, then Pillow's own."""
     def __init__(self, cfg, size, weight):
         paths = cfg["brand"].get("font") or []
         paths = [paths] if isinstance(paths, str) else paths
+        paths = [rel(cfg, p) for p in paths]
+        paths = [p for p in paths if p and p.exists()]
+        self.names = [p.name for p in paths]
+        sysfont = system_font(weight >= 600)
+        if sysfont:
+            paths.append(sysfont)
+            self.names.append(sysfont.name)
         self.stack = []
-        for p in paths:
-            fp = rel(cfg, p)
-            if not (fp and fp.exists()):
-                continue
+        for fp in paths:
             fp, cov = _ttf(fp)
             ft = ImageFont.truetype(str(fp), size)
             try:
@@ -483,17 +640,23 @@ class Fonts:
             except Exception:
                 pass
             self.stack.append((ft, cov))
-        self.stack.append((ImageFont.load_default(size=size), None))
+        self.stack.append(_default_font(size))
+        self.names.append("Pillow built-in (ASCII only)")
 
     def runs(self, text):
         out = []
         for ch in text:
-            ft = next(f for f, cov in self.stack if cov is None or ord(ch) in cov or ch == " ")
+            ft = next((f for f, cov in self.stack if cov is None or ord(ch) in cov or ch == " "), self.stack[-1][0])
             if out and out[-1][0] is ft:
                 out[-1][1] += ch
             else:
                 out.append([ft, ch])
         return out
+
+    def missing(self, text):
+        """Characters no font in the stack has: they would be drawn as boxes."""
+        return sorted({ch for ch in text if not ch.isspace()
+                       and not any(cov is None or ord(ch) in cov for _, cov in self.stack)})
 
     def width(self, draw, text):
         return sum(draw.textlength(t, font=f) for f, t in self.runs(text))
@@ -554,19 +717,67 @@ def parse_profiles(value):
     return profiles
 
 
+def photo_stem(p, src):
+    """The report name of a photo: sub-folder prefix, then anything but letters, digits, - and _ becomes -."""
+    stem = (p.parent.name + "__" + p.stem) if p.parent != src else p.stem
+    return "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in stem)[:80]
+
+
+def photo_names(p, src):
+    """Every name --only and overrides.json accept for a photo, lower case: the report name, the file name with and
+    without its extension, and both with the sub-folder prefix (WA_13.52.03.jpeg, WA_13.52.03, WA_13-52-03)."""
+    names = {photo_stem(p, src), p.stem, p.name}
+    if p.parent != src:
+        names |= {f"{p.parent.name}__{p.stem}", f"{p.parent.name}__{p.name}", f"{p.parent.name}/{p.name}"}
+    return {n.lower() for n in names}
+
+
 def cmd_process(args):
     cfg = load_config(args.config)
     profiles = parse_profiles(getattr(args, "profile", None))
-    ovs = json.loads(Path(args.overrides).read_text(encoding="utf-8")) if args.overrides else {}
+    ovs = {}
+    if args.overrides:
+        try:
+            ovs = json.loads(Path(args.overrides).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            usage_error(f"cannot read the overrides {args.overrides}: {e}")
     src, out = Path(args.input), Path(args.output)
-    files = sorted(p for p in src.rglob("*") if p.suffix.lower() in EXTS and "_kit" not in p.parts)
+    if not src.is_dir():
+        usage_error(f"input folder not found: {src}")
+    if out.resolve() == src.resolve() or src.resolve() in out.resolve().parents:
+        usage_error(f"the output folder {out} is inside the input folder {src}: the next run would process its own "
+                    f"exports. Choose an output folder outside it.")
+    heif = heif_support()
+    exts = EXTS | (HEIF_EXTS if heif else set())
+    found = sorted(p for p in src.rglob("*") if p.is_file() and "_kit" not in p.parts)
+    files = [p for p in found if p.suffix.lower() in exts]
+    heic = [p for p in found if p.suffix.lower() in HEIF_EXTS] if not heif else []
+    if heic:
+        msg = f"{len(heic)} HEIC/HEIF file(s) skipped: pip install pillow-heif to read iPhone originals"
+        if not files:
+            usage_error(f"no photos to process in {src}: {msg}")
+        warn(msg)
+    if not files:
+        usage_error(f"no photos to process in {src} (looked for {', '.join(sorted(exts))})")
+    stems = {p: photo_stem(p, src) for p in files}
     if args.only:
-        keep = set(args.only.split(","))
-        files = [p for p in files if p.stem in keep or f"{p.parent.name}__{p.stem}" in keep]  # name or report stem
+        keep = [k.strip() for k in args.only.split(",") if k.strip()]
+        names = {p: photo_names(p, src) for p in files}
+        unknown = [k for k in keep if not any(k.lower() in n for n in names.values())]
+        if unknown:
+            usage_error(f"--only: no photo named {', '.join(unknown)}{did_you_mean(unknown[0], stems.values())}; "
+                        f"names are the report names ({', '.join(list(stems.values())[:8])}"
+                        f"{', ...' if len(stems) > 8 else ''}) or the file names")
+        files = [p for p in files if any(k.lower() in names[p] for k in keep)]
+    aliases = {}   # an override may use the report name or the file name
+    for p in stems:
+        for n in photo_names(p, src):
+            aliases.setdefault(n, stems[p])
+    check_overrides(ovs, cfg, set(stems.values()) | set(aliases))
+    ovs = {aliases.get(k.lower(), k): v for k, v in ovs.items()}
     report, manifest, sheet_items, web_entries = {}, [], [], {}
     for p in files:
-        stem = (p.parent.name + "__" + p.stem) if p.parent != src else p.stem
-        stem = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in stem)[:80]
+        stem = stems[p]
         ov = ovs.get(stem, {})
         if ov.get("skip"):
             continue
@@ -627,7 +838,8 @@ def cmd_process(args):
     sheets = before_after_sheets(sheet_items, out, cfg, prefix="rerun_" if args.only else "")
     flags = [m for m in manifest + web_files if m["flag"]]
     counts = f"{len(manifest)} exports" + (f", {len(web_files)} web files" if web_files else "")
-    print(f"\n{len(report)} photos, {counts}, {len(flags)} flagged; sheets: {[str(s) for s in sheets]}")
+    warned = f", {len(WARNINGS)} warning(s) above" if WARNINGS else ""
+    print(f"\n{len(report)} photos, {counts}, {len(flags)} flagged{warned}; sheets: {[str(s) for s in sheets]}")
     for m in flags:
         print("  FLAG", m["file"], m["flag"])
     return {"command": "process", "photos": len(report), "processed": sorted(done), "profiles": profiles,
@@ -726,13 +938,27 @@ def card(master, spec, fmt, cfg):
 def cmd_cards(args):
     cfg = load_config(args.config)
     out = Path(args.output)
-    specs = json.loads(Path(args.cards).read_text(encoding="utf-8"))
+    try:
+        specs = json.loads(Path(args.cards).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        usage_error(f"cannot read the cards file {args.cards}: {e}")
+    if not isinstance(specs, list) or not all(isinstance(s, dict) and s.get("source") for s in specs):
+        usage_error('the cards file must be a list of objects with a "source" photo: [{"source": "...", ...}]')
+    for spec in specs:
+        for fmt in spec.get("formats", []):
+            if fmt not in cfg["card_formats"]:
+                usage_error(f"cards: unknown format '{fmt}'{did_you_mean(fmt, cfg['card_formats'])}")
     made, missing = [], []
     for spec in specs:
         mp = out / spec["source"] / "00_master.png"
         if not mp.exists():
             missing.append(str(mp))
             print("missing master (run process first):", mp); continue
+        boxes = font(cfg, 40, 600).missing(spec.get("headline", "")) + \
+            font(cfg, 40, 400).missing(spec.get("subline", cfg["brand"].get("url", "")))
+        if boxes:
+            warn(f"card '{spec.get('id', 'x')}' for {spec['source']}: no font has {' '.join(sorted(set(boxes)))}, "
+                 f"so they show as boxes: set brand.font to a font that has them (for example Noto Sans)")
         master = Image.open(mp).convert("RGB")
         for fmt in spec.get("formats", list(cfg["card_formats"])):
             img = card(master, spec, fmt, cfg)
@@ -809,7 +1035,17 @@ def cmd_doctor(args):
         info["fonttools"] = False
     if sys.version_info < (3, 10):
         problems.append(f"Python {info['python']}: photo_kit needs 3.10 or later")
-    cfg = load_config(args.config)   # an unreadable config exits 2
+    cfg = load_config(args.config)   # an unreadable config or a wrong value exits 2
+    warnings += WARNINGS             # unknown config keys
+    info["heic"] = heif_support()
+    if not info["heic"]:
+        warnings.append("HEIC/HEIF photos (iPhone originals) are skipped: pip install pillow-heif")
+    fonts = Fonts(cfg, 20, 600)
+    info["card_font"] = fonts.names[0]
+    boxes = fonts.missing(LATIN_SAMPLE)
+    if boxes:
+        warnings.append(f"card text: no font has {' '.join(boxes)}, so accented letters show as boxes: set brand.font "
+                        f"to a font that has them (for example Noto Sans)")
     if "avif" in cfg.get("web", {}).get("formats", []) and not info["avif"]:
         warnings.append("this Pillow build cannot write AVIF, so web exports skip it: pip install -U \"pillow>=11.2\"")
     if not info["webp"]:
@@ -859,10 +1095,12 @@ def main(argv=None):
     for p in (a, b, c, d):
         p.add_argument("--json", action="store_true", help="print one JSON summary instead of progress lines")
     args = ap.parse_args(argv)
+    WARNINGS.clear()
     fn = {"process": cmd_process, "cards": cmd_cards, "verify": cmd_verify, "doctor": cmd_doctor}[args.cmd]
     if args.json:
         with contextlib.redirect_stdout(io.StringIO()):
             summary, code = fn(args)
+        summary.setdefault("warnings", list(WARNINGS))
         print(json.dumps(summary, ensure_ascii=False, indent=1))
     else:
         summary, code = fn(args)

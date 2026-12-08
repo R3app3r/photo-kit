@@ -30,6 +30,7 @@ A skill is picked up when a Claude Code session starts: open a new session to ca
 | numpy | 2.5 | pixel maths (white balance, levels, vibrance) |
 | opencv-python-headless | 5.0 | line detection (Canny + Hough), perspective warp, denoising, Sobel/Laplacian |
 | fontTools + brotli | 4.67 / 1.2 | convert web fonts (woff2) to ttf; read which characters a font covers |
+| pillow-heif (optional) | 1.9 | read HEIC/HEIF photos (iPhone originals); without it they are skipped with a warning. Not in `requirements.txt`: its wheels bundle libheif and an HEVC codec under (L)GPL licences, so installing it is your choice: `pip install pillow-heif` |
 
 ```
 python -m pip install -r requirements.txt
@@ -48,7 +49,7 @@ python -m pip install -r requirements.txt
 
 ## 4. Workflow
 
-1. **Collect** originals into a folder (sub-folders become name prefixes, e.g. `in/kitchen/photo-3.jpg` → `kitchen__photo-3`). Ask for original files, not chat-app copies.
+1. **Collect** originals into a folder (sub-folders become name prefixes, e.g. `in/kitchen/photo-3.jpg` → `kitchen__photo-3`). Ask for original files, not chat-app copies. The output folder must be outside it, or the next run would process its own exports.
 2. **Process**: `python photo_kit.py process IN OUT --config <project config>` (add `--profile web` for website images, `--profile platforms,web` for both)
 3. **Review text first**: console summary, `report.json`, `manifest.csv` flags. Then look at `_review/before_after_NN.jpg`.
 4. **Fix by overrides**: write `OUT/overrides.json`, rerun only those photos with `--only stem1,stem2` (the other photos' rows are kept).
@@ -60,14 +61,14 @@ python -m pip install -r requirements.txt
 
 | Command | Arguments |
 |---|---|
-| `process IN OUT` | `--config` project JSON · `--overrides` per-photo JSON · `--only` comma-separated file names or stems · `--profile` `platforms` (default), `web` or `platforms,web` |
+| `process IN OUT` | `--config` project JSON · `--overrides` per-photo JSON · `--only` comma-separated photo names: the report name (`WA_13-52-03`) or the file name with or without its extension (`WA_13.52.03.jpeg`, `WA_13.52.03`), any case · `--profile` `platforms` (default), `web` or `platforms,web` |
 | `cards OUT CARDS.json` | `--config`. Reads `OUT/<stem>/00_master.png` |
 | `verify OUT` | exit code 1 if any file still carries metadata, or a web file is missing, has another size than `web-manifest.json` says, or is over its byte budget |
-| `doctor` | `--config`. Python and library versions, AVIF and WebP support, brand files, and the age of `platforms_checked`. Problems exit 1; warnings (no AVIF, a missing brand file, sizes checked more than 6 months ago) do not |
-| `--json` | on any command: one JSON summary on stdout instead of the progress lines (`process`: photos, exports, flagged files, sheets; `cards`: cards made, missing masters; `verify`: metadata and web problems; `doctor`: versions, problems, warnings) |
+| `doctor` | `--config`. Python and library versions, AVIF, WebP and HEIC support, brand files, the card font and whether it has accented letters, and the age of `platforms_checked`. Problems exit 1; warnings (no AVIF or HEIC, a missing brand file, a card font without accents, sizes checked more than 6 months ago) do not |
+| `--json` | on any command: one JSON summary on stdout instead of the progress lines (`process`: photos, exports, flagged files, sheets; `cards`: cards made, missing masters; `verify`: metadata and web problems; `doctor`: versions, problems, warnings). Every summary lists the run's `warnings` |
 | `--version` | prints the script version |
 
-Exit codes: 0 ok, 1 problems found (`verify` findings, `cards` with a missing master, `doctor` problems), 2 bad arguments, config or overrides.
+Exit codes: 0 ok, 1 problems found (`verify` findings, `cards` with a missing master, `doctor` problems), 2 bad arguments, config or overrides: a missing or empty input folder, an output folder inside the input folder, an `--only` name that matches no photo, a value of the wrong type (`"rotate": "abc"`). Unknown keys in the config or the overrides, and overrides for photos that are not in the run, are warnings (on stderr, and in the `--json` summary), with the nearest known name: `unknown key 'rotat' is ignored (did you mean 'rotate'?)`.
 
 ## 6. What comes out
 
@@ -117,7 +118,7 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 1. Rotate by Exif, convert any embedded colour profile (phones: Display P3) to sRGB, shrink to `master_long_edge`.
 2. Optional manual rotation (override).
 3. **Denoise**: measure noise, remove JPEG blocks and grain only when they are there.
-4. **Verticals**: find near-vertical lines, compute their vanishing point, warp so they become vertical, crop to the valid area, re-measure; revert if not straighter.
+4. **Verticals**: find near-vertical lines; skip when they already lean less than `verticals_min_gain`; compute their vanishing point, warp so they become vertical, crop to the valid area, re-measure; revert unless the mean lean drops by at least `verticals_min_gain` degrees and by `verticals_min_gain_share` of what it was, so a crop always buys a clear gain.
 5. **White balance** from bright near-neutral pixels, gains capped, never brighter than before.
 6. **Levels**: percentile black/white points with a capped stretch, then a mild midtone gamma.
 7. **Clarity** (off by default): local contrast on lightness only.
@@ -163,6 +164,9 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 | `verticals_search_deg` | 20 | lines within this angle of vertical are candidates |
 | `verticals_min_line` | 0.12 | minimum line length as a share of the short edge |
 | `verticals_min_lines` | 4 | fewer lines → skip |
+| `verticals_min_gain` | 0.5 | degrees: a mean lean under this is left alone, and a correction must remove at least this much |
+| `verticals_min_gain_share` | 0.3 | a correction must also remove this share of the lean (10.5° → 10.3° on a curved stair is reverted) |
+| `verticals_max_crop` | 0.2 | skip when straightening would crop more than this share of the width or height |
 | `wb_strength` | 0.8 | how much of the measured cast to remove |
 | `wb_max_gain` | 0.12 | max ±12 % per channel |
 | `wb_max_chroma` | 0.10 | a pixel counts as neutral below this colourfulness |
@@ -183,7 +187,7 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 | Key | Meaning |
 |---|---|
 | `logo` | PNG with transparency (recoloured automatically); optional |
-| `font` | one path or a list; list every subset file (e.g. latin + latin-ext woff2) |
+| `font` | one path or a list; list every subset file (e.g. latin + latin-ext woff2). Not set: the first of Noto Sans, DejaVu Sans, Liberation Sans, Arial or Segoe UI found in the system font folders. Pillow's own font has ASCII only, so `cards` and `doctor` warn about letters no font has (they would be boxes) |
 | `swatch` / `swatch_fade` | optional real material photo as card background, faded toward `background` by 0.35 |
 | `primary` / `on_primary` | band colour / text and logo on it |
 | `accent` / `accent_light` | thin rule under the photo / subline colour |
@@ -222,6 +226,8 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 | `vibrance` | number replacing the default |
 | `correction` | any key of `correction` for this photo only |
 
+A photo may be keyed by its report name or its file name (`WA_13.52.03` and `WA_13-52-03` both work). Unknown keys and photos warn; a wrong type stops the run with exit 2.
+
 ## 10. Cards (`cards.json`)
 
 ```json
@@ -246,10 +252,10 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 
 | Where | Value |
 |---|---|
-| Input types | .jpg .jpeg .png .webp .tif .tiff; folders named `_kit` are skipped |
+| Input types | .jpg .jpeg .png .webp .tif .tiff, plus .heic .heif with pillow-heif; folders named `_kit` are skipped |
 | Line detection | work copy 1000 px long edge · Gaussian blur 5×5 · Canny 40/120 · Hough: 1 px, 0.5°, threshold 60, max gap 8 px |
 | Vanishing point | length-weighted least squares (SVD); treated as parallel beyond 1e6 px; skipped if inside 0.5× image height |
-| Straightening limits | Lanczos warp, reflective border; skip if the crop would lose more than 20 %; revert if mean lean does not drop |
+| Straightening limits | Lanczos warp, reflective border; the crop and gain limits are config keys (`verticals_max_crop`, `verticals_min_gain`, `verticals_min_gain_share`); revert when no lines are left to check the result |
 | Noise estimate | median absolute Laplacian ÷ 0.6745 ÷ 2; non-local means template 5, search 15, colour strength 0.8× |
 | Smart crop | edge energy (Sobel) on a 400 px copy, blur σ 6, centre weight exp(−d²/0.18), weight 0.5 + centre |
 | Quality score | Laplacian variance on a 1200 px copy (higher = more detail), plus source size and short edge |
@@ -276,7 +282,7 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 | 3 photos (2 buildings, 1 miniature) | see `examples/`: cathedral verticals 5.1° → 0.2°, a green backdrop cast removed; the ornate square found no long edges until `{"correction": {"verticals_min_line": 0.08}}` (5.6° → 2.3°) |
 | Web profile, 1 phone photo | ~8 s; master 2000×3047; 4 widths × AVIF (22–130 KB) and WebP (32–186 KB) plus a 1200 px JPEG fallback (279 KB), all under the 300 KB budget |
 | Browser version, the 3 example photos and one 27 MP photo | about 12 s per photo with the page in front (the CLI takes about 4 s, AVIF included); the 27 MP photo processed without memory trouble; square and miniature exports within 1 level of 255 of the CLI's on average; the cathedral straightened 4.9° → 0.3° (CLI: 5.1° → 0.5°) because OpenCV finds slightly different lines in WebAssembly |
-| Automated tests | 31 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards, JSON summaries, `doctor`, the browser page's files); changing any correction limit makes one fail |
+| Automated tests | 41 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards, JSON summaries, `doctor`, the browser page's files, bad input and settings, card fonts, the straightening gain rule, HEIC when pillow-heif is installed); changing any correction limit makes one fail |
 
 ## 14. Browser version
 
