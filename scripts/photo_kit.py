@@ -30,6 +30,8 @@ HERE = Path(__file__).resolve().parent  # <skill-folder>/scripts
 DEFAULTS = HERE.parent / "config.default.json"
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
 HEIF_EXTS = {".heic", ".heif"}   # iPhone originals; read when pillow-heif is installed
+# What Pillow raises for a file it cannot decode: not an image, truncated, corrupt, or over the pixel limit
+UNREADABLE = (OSError, ValueError, EOFError, SyntaxError, Image.DecompressionBombError)
 PROFILES = ("platforms", "web")
 WEB_EXT = {"avif": ".avif", "webp": ".webp", "jpeg": ".jpg"}
 WEB_MANIFEST = "web-manifest.json"
@@ -775,13 +777,22 @@ def cmd_process(args):
             aliases.setdefault(n, stems[p])
     check_overrides(ovs, cfg, set(stems.values()) | set(aliases))
     ovs = {aliases.get(k.lower(), k): v for k, v in ovs.items()}
-    report, manifest, sheet_items, web_entries = {}, [], [], {}
+    report, manifest, sheet_items, web_entries, unreadable = {}, [], [], {}, []
     for p in files:
         stem = stems[p]
         ov = ovs.get(stem, {})
         if ov.get("skip"):
             continue
         log = {"source": str(p)}
+        try:   # read before anything is deleted: a file that cannot be read keeps its earlier exports
+            with Image.open(p) as _src:
+                src_w, src_h = ImageOps.exif_transpose(_src).size
+            orig = load_rgb(p, cfg["master_long_edge"])
+        except UNREADABLE as e:
+            why = "not an image format Pillow knows" if type(e).__name__ == "UnidentifiedImageError" else str(e)
+            warn(f"{p.name} skipped: cannot read it as an image ({why})")
+            unreadable.append(p.name)
+            continue
         # a rerun replaces this photo's exports of the profiles it runs (cards and the other profile are kept)
         stale = list((out / stem).glob("00_master.*"))
         if "platforms" in profiles:
@@ -790,9 +801,6 @@ def cmd_process(args):
             stale += [f for f in (out / stem / "web").glob("*") if f.is_file()]
         for old in stale:
             old.unlink()
-        with Image.open(p) as _src:
-            src_w, src_h = ImageOps.exif_transpose(_src).size
-        orig = load_rgb(p, cfg["master_long_edge"])
         fixed = correct(orig.copy(), cfg["correction"], ov, log)
         master = to_img(fixed)
         (out / stem).mkdir(parents=True, exist_ok=True)
@@ -809,6 +817,8 @@ def cmd_process(args):
         report[stem] = log
         sheet_items.append({"stem": stem, "before": sheet_thumb(orig), "after": sheet_thumb(fixed), "log": log})
         print(f"{stem}: {log.get('verticals')} | {log.get('wb')}")
+    if unreadable and not report:
+        usage_error(f"none of the photos could be read ({', '.join(unreadable[:8])}{', ...' if len(unreadable) > 8 else ''})")
     # merge with an earlier run so --only reruns keep the other photos' rows, and a run of one profile keeps the
     # other profile's results
     done = set(report)
@@ -842,7 +852,8 @@ def cmd_process(args):
     print(f"\n{len(report)} photos, {counts}, {len(flags)} flagged{warned}; sheets: {[str(s) for s in sheets]}")
     for m in flags:
         print("  FLAG", m["file"], m["flag"])
-    return {"command": "process", "photos": len(report), "processed": sorted(done), "profiles": profiles,
+    return {"command": "process", "photos": len(report), "processed": sorted(done), "unreadable": unreadable,
+            "profiles": profiles,
             "exports": len(manifest), "web_files": len(web_files),
             "flagged": [{"file": m["file"], "flag": m["flag"]} for m in flags],
             "sheets": [str(s) for s in sheets], "report": str(rp)}, 0

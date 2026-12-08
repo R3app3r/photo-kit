@@ -479,6 +479,24 @@ class Inputs(TempDir):
         self.assertEqual(code, 0)
         self.assertTrue(any("HEIC" in w for w in s["warnings"]))
 
+    def test_unreadable_files_are_skipped_with_a_warning(self):
+        good = (self.src / "WA_13.52.03.jpeg").read_bytes()
+        (self.src / "empty.jpg").write_bytes(b"")
+        (self.src / "notes.png").write_bytes(b"not an image")
+        (self.src / "cut.jpg").write_bytes(good[:len(good) // 3])
+        code, s = self.process()
+        self.assertEqual(code, 0)
+        self.assertEqual(s["processed"], ["WA_13-52-03"])
+        self.assertEqual(sorted(s["unreadable"]), ["cut.jpg", "empty.jpg", "notes.png"])
+        self.assertEqual(sum("cannot read" in w for w in s["warnings"]), 3)
+        # a file that breaks between runs keeps the exports of the run that could read it
+        out = self.tmp / "out"
+        before = sorted(f.name for f in (out / "WA_13-52-03").glob("*"))
+        (self.src / "WA_13.52.03.jpeg").write_bytes(good[:200])
+        code, s = self.process()
+        self.assertEqual(code, 2)   # nothing could be read
+        self.assertEqual(sorted(f.name for f in (out / "WA_13-52-03").glob("*")), before)
+
     def test_output_inside_input(self):
         self.assertEqual(self.process(out=self.src / "out")[0], 2)
         self.assertEqual(self.process(out=self.src)[0], 2)

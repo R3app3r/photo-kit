@@ -65,10 +65,10 @@ python -m pip install -r requirements.txt
 | `cards OUT CARDS.json` | `--config`. Reads `OUT/<stem>/00_master.png` |
 | `verify OUT` | exit code 1 if any file still carries metadata, or a web file is missing, has another size than `web-manifest.json` says, or is over its byte budget |
 | `doctor` | `--config`. Python and library versions, AVIF, WebP and HEIC support, brand files, the card font and whether it has accented letters, and the age of `platforms_checked`. Problems exit 1; warnings (no AVIF or HEIC, a missing brand file, a card font without accents, sizes checked more than 6 months ago) do not |
-| `--json` | on any command: one JSON summary on stdout instead of the progress lines (`process`: photos, exports, flagged files, sheets; `cards`: cards made, missing masters; `verify`: metadata and web problems; `doctor`: versions, problems, warnings). Every summary lists the run's `warnings` |
+| `--json` | on any command: one JSON summary on stdout instead of the progress lines (`process`: photos, unreadable files, exports, flagged files, sheets; `cards`: cards made, missing masters; `verify`: metadata and web problems; `doctor`: versions, problems, warnings). Every summary lists the run's `warnings` |
 | `--version` | prints the script version |
 
-Exit codes: 0 ok, 1 problems found (`verify` findings, `cards` with a missing master, `doctor` problems), 2 bad arguments, config or overrides: a missing or empty input folder, an output folder inside the input folder, an `--only` name that matches no photo, a value of the wrong type (`"rotate": "abc"`). Unknown keys in the config or the overrides, and overrides for photos that are not in the run, are warnings (on stderr, and in the `--json` summary), with the nearest known name: `unknown key 'rotat' is ignored (did you mean 'rotate'?)`.
+Exit codes: 0 ok, 1 problems found (`verify` findings, `cards` with a missing master, `doctor` problems), 2 bad arguments, config or overrides: a missing or empty input folder, an output folder inside the input folder, an `--only` name that matches no photo, a run in which no photo could be read, a value of the wrong type (`"rotate": "abc"`). Unknown keys in the config or the overrides, and overrides for photos that are not in the run, are warnings (on stderr, and in the `--json` summary), with the nearest known name: `unknown key 'rotat' is ignored (did you mean 'rotate'?)`. A photo that cannot be read (empty, truncated, not an image) is skipped with a warning and the rest of the batch runs; its exports from an earlier run are kept.
 
 ## 6. What comes out
 
@@ -282,7 +282,7 @@ A photo may be keyed by its report name or its file name (`WA_13.52.03` and `WA_
 | 3 photos (2 buildings, 1 miniature) | see `examples/`: cathedral verticals 5.1° → 0.2°, a green backdrop cast removed; the ornate square found no long edges until `{"correction": {"verticals_min_line": 0.08}}` (5.6° → 2.3°) |
 | Web profile, 1 phone photo | ~8 s; master 2000×3047; 4 widths × AVIF (22–130 KB) and WebP (32–186 KB) plus a 1200 px JPEG fallback (279 KB), all under the 300 KB budget |
 | Browser version, the 3 example photos and one 27 MP photo | about 12 s per photo with the page in front (the CLI takes about 4 s, AVIF included); the 27 MP photo processed without memory trouble; square and miniature exports within 1 level of 255 of the CLI's on average; the cathedral straightened 4.9° → 0.3° (CLI: 5.1° → 0.5°) because OpenCV finds slightly different lines in WebAssembly |
-| Automated tests | 41 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards, JSON summaries, `doctor`, the browser page's files, bad input and settings, card fonts, the straightening gain rule, HEIC when pillow-heif is installed); changing any correction limit makes one fail |
+| Automated tests | 42 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards, JSON summaries, `doctor`, the browser page's files, bad input and settings, unreadable files, card fonts, the straightening gain rule, HEIC when pillow-heif is installed); changing any correction limit makes one fail |
 
 ## 14. Browser version
 

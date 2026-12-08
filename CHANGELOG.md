@@ -12,6 +12,7 @@
 - Fixed: straightening kept crops that bought almost nothing (a curved stair lost 19 % of its width for 0.2°). A mean lean under `verticals_min_gain` (0.5°) is left alone, a correction must remove at least that and `verticals_min_gain_share` (30 %) of the lean, and the crop limit is the `verticals_max_crop` key. A result with no lines left to check is reverted.
 - Fixed: typos in the config or overrides were ignored silently, and a wrong type (`"rotate": "abc"`) crashed. Unknown keys and photos now warn with the nearest known name; wrong types exit 2. Unreadable overrides and cards files exit 2 too.
 - Fixed: `--only` and overrides now accept a photo's file name with or without its extension as well as its report name, so `WA_13.52.03.jpeg` matches as `WA_13.52.03`; a name that matches nothing stops with the list of names.
+- Fixed: one empty, truncated or non-image file ended the whole batch with a traceback. It is now skipped with a warning (listed under `unreadable` in the `--json` summary) and its exports from an earlier run are kept; a run in which no photo can be read exits 2.
 - HEIC and HEIF photos are read when pillow-heif is installed (optional, also in the browser); without it they are skipped with a warning instead of silently.
 
 ## 1.3.1
