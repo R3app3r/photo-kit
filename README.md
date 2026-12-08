@@ -13,12 +13,13 @@ Deterministic batch photo pipeline for marketing assets. One command produces pl
 A Claude skill that wraps a deterministic Python script (`photo_kit.py`) for preparing real project photos for Google Ads, Google Business Profile, LinkedIn and websites. It handles colour correction, straightening of converging verticals, export to multiple platform sizes, website image sets (AVIF and WebP in several widths, with `srcset` strings and a byte budget), metadata stripping, before/after review sheets, and optional branded post cards. All pixel decisions stay in the script; the model only reviews text reports and writes small JSON overrides.
 
 ## Example
-The review sheet `process` writes for two casual phone photos (3264×2448, used as shot), with the settings in [examples/project-config.json](examples/project-config.json):
+The review sheet `process` writes for three photos (two street photos at 2000×1500, a painted miniature at 1400×1200), with the settings in [examples/project-config.json](examples/project-config.json):
 
-![Before/after review sheet for two phone photos](examples/before_after.jpg)
+![Before/after review sheet for three photos](examples/before_after.jpg)
 
-- **Top:** shadows deepened, the slight yellow cast removed, greens cleaner, phone noise reduced.
-- **Bottom:** fog and snow fooled the automatic white balance, which shifted the scene slightly pink. This is what the review step is for: one line in [examples/overrides.json](examples/overrides.json) (`{"raw": {"wb": false}}`) and a rerun with `--only raw` keeps the cool tones and only corrects brightness and contrast.
+- **Cathedral:** a low, wide shot with converging verticals. The facade is straightened (mean lean 5.1° → 0.2°), the warm cast is removed and the stone gets its contrast back.
+- **Miniature:** the green tint of the backdrop is removed and the background brightened. Nothing is straightened, because a figure has no long vertical edges. At 1400 px wide the photo is too small for the LinkedIn portrait size, so that export is flagged `UPSCALED`.
+- **Square:** the first run skipped the straightening (`0 vertical lines found`): the ornament breaks every edge into short pieces. This is what the review step is for: one line in [examples/overrides.json](examples/overrides.json) (`{"square": {"correction": {"verticals_min_line": 0.08}}}`) and a rerun with `--only square` straightens it (5.6° → 2.3°). The sheet shows the rerun.
 
 The notes under each pair are the decisions written to `report.json`. [examples/cards.json](examples/cards.json) shows the card input used for the same run.
 

@@ -6,6 +6,7 @@
 - `platforms_checked` in the config: the month the platform sizes were last compared with the upload screens (2026-10 for the defaults).
 - `--json` on every command prints one JSON summary instead of the progress lines. Exit codes are the same everywhere: 0 ok, 1 problems found (`verify` findings, `cards` with a missing master, `doctor` problems), 2 bad arguments, config or overrides (an unreadable config used to end in a traceback).
 - Trigger evals for the skill description (`evals/`, run with `.github/scripts/trigger_eval.py`; not part of CI because it calls the model).
+- New example in the README: three photos (two buildings, one miniature), with a per-photo `correction` override for a facade whose edges are too broken up to be found at the default line length.
 
 ## 1.2.0
 

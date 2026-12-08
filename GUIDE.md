@@ -272,9 +272,9 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 | 8 interior photos | 7 sizes each in ~15 s; verticals fixed on 6 (e.g. 4.1° → 0.2°, 7.3° → 0.6°); a panorama and a photo of people correctly left alone |
 | Quality fix (v1 → v2) | v1 looked fuzzy and ragged (sharpening amplified JPEG blocks). v2: noise-adaptive denoise, Lanczos warp, brightness-only sharpening scaled to the resize, JPEG 95, PNG masters → clean surfaces and edges, files 20–40 % larger (still far under 5 MB) |
 | 47 candidates | ~3 min; ranked per topic by quality score; chat-app copies and narrow crops flagged TOO SMALL for square and portrait |
-| 2 casual phone photos | see `examples/`: clear gain on a flat daylight shot; fog and snow needed `{"wb": false}` |
+| 3 photos (2 buildings, 1 miniature) | see `examples/`: cathedral verticals 5.1° → 0.2°, a green backdrop cast removed; the ornate square found no long edges until `{"correction": {"verticals_min_line": 0.08}}` (5.6° → 2.3°) |
 | Web profile, 1 phone photo | ~8 s; master 2000×3047; 4 widths × AVIF (22–130 KB) and WebP (32–186 KB) plus a 1200 px JPEG fallback (279 KB), all under the 300 KB budget |
-| Automated tests | 21 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards); changing any correction limit makes one fail |
+| Automated tests | 29 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards, JSON summaries, `doctor`); changing any correction limit makes one fail |
 
 ---
 
