@@ -4,7 +4,7 @@
 
 - Fixed: the browser version left photos in Display P3 (iPhones), Adobe RGB and other wide-gamut profiles unconverted, so their colours came out dull: Pillow has no colour management there, and the script skipped the step without a word. It now converts matrix profiles itself when LittleCMS is missing, within 1 level of 255 of the command line. Results of the command line are unchanged.
 - A photo whose colour profile cannot be used (CMYK, damaged) gets a warning that its colours may be off; it used to pass silently.
-- Security: a file is only opened as JPEG, PNG, WebP, TIFF or HEIC, whatever its name says. An EPS file renamed to `photo.jpg` used to be handed to Ghostscript when that is installed; it is now skipped with a warning. Update Pillow to 13.0.0 or later and Brotli to 1.2.1 or later where you can: both fix security holes in reading damaged or hostile files.
+- Security: a file is only opened as JPEG, PNG, WebP, TIFF or HEIC, whatever its name says. An EPS file renamed to `photo.jpg` used to be handed to Ghostscript when that is installed; it is now skipped with a warning. `requirements.txt` now asks for Pillow 13.0.0 (12.3.0 on Python 3.10, which gets no later release) and Brotli 1.2.1, which fix security holes in reading damaged or hostile files: run `pip install -U -r requirements.txt`. The browser version gets them when Pyodide ships them.
 
 ## 1.4.0
 

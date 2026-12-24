@@ -66,7 +66,7 @@ Or install it as a Claude Code plugin (the repository is a one-plugin marketplac
 ```bash
 claude plugin marketplace add R3app3r/photo-kit
 claude plugin install photo-kit@photo-kit
-pip install "pillow>=10.1" numpy opencv-python-headless fonttools brotli
+pip install "pillow>=13.0.0" numpy opencv-python-headless fonttools "brotli>=1.2.1"   # Python 3.10: "pillow>=12.3.0"
 ```
 
 Inside Claude Code the same is `/plugin marketplace add R3app3r/photo-kit`, then `/plugin install photo-kit@photo-kit`.

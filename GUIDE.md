@@ -26,10 +26,10 @@ A skill is picked up when a Claude Code session starts: open a new session to ca
 | Package | Tested version | Used for |
 |---|---|---|
 | Python | 3.14 and 3.10 (CI: 3.10 to 3.14, Linux and Windows) | runs everything |
-| Pillow | 12.3 (10.1+ needed; 11.2+ for AVIF, older builds skip it with a note) | load/save, colour profiles (ImageCms), resize (Lanczos), unsharp mask, drawing cards, WebP and AVIF |
+| Pillow | 13.0 (12.3 on Python 3.10, the last release for it; both write AVIF). Older versions have known security holes in reading image files | load/save, colour profiles (ImageCms), resize (Lanczos), unsharp mask, drawing cards, WebP and AVIF |
 | numpy | 2.5 | pixel maths (white balance, levels, vibrance) |
 | opencv-python-headless | 5.0 | line detection (Canny + Hough), perspective warp, denoising, Sobel/Laplacian |
-| fontTools + brotli | 4.67 / 1.2 | convert web fonts (woff2) to ttf; read which characters a font covers |
+| fontTools + brotli | 4.67 / 1.2.1 (older brotli has a security hole) | convert web fonts (woff2) to ttf; read which characters a font covers |
 | pillow-heif (optional) | 1.9 | read HEIC/HEIF photos (iPhone originals); without it they are skipped with a warning. Not in `requirements.txt`: its wheels bundle libheif and an HEVC codec under (L)GPL licences, so installing it is your choice: `pip install pillow-heif` |
 
 ```

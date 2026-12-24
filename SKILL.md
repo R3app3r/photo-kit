@@ -15,7 +15,7 @@ sheets, write overrides for the few photos that need them, rerun only those, the
 Do not edit images any other way. Do not rewrite the script unless a check below fails twice.
 
 ## Setup (once per project)
-- Python 3.10+ and `pip install -r requirements.txt` (Pillow 10.1+, 11.2+ for AVIF; numpy, opencv-python-headless,
+- Python 3.10+ and `pip install -r requirements.txt` (Pillow 13+, or 12.3 on Python 3.10; numpy, opencv-python-headless,
   fontTools, brotli).
 - A project config (only what differs from `config.default.json`): brand logo, font file(s), colours, url, optional
   `swatch` (a REAL photo of a material the organisation uses; never a manufacturer's render, never invented texture).
