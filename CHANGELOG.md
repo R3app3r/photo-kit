@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1
+
+- Fixed: the browser version left photos in Display P3 (iPhones), Adobe RGB and other wide-gamut profiles unconverted, so their colours came out dull: Pillow has no colour management there, and the script skipped the step without a word. It now converts matrix profiles itself when LittleCMS is missing, within 1 level of 255 of the command line. Results of the command line are unchanged.
+- A photo whose colour profile cannot be used (CMYK, damaged) gets a warning that its colours may be off; it used to pass silently.
+- Security: a file is only opened as JPEG, PNG, WebP, TIFF or HEIC, whatever its name says. An EPS file renamed to `photo.jpg` used to be handed to Ghostscript when that is installed; it is now skipped with a warning. Update Pillow to 13.0.0 or later and Brotli to 1.2.1 or later where you can: both fix security holes in reading damaged or hostile files.
+
 ## 1.4.0
 
 - Browser version in `web/`, published at https://r3app3r.github.io/photo-kit/: the same `photo_kit.py` runs in the page through Pyodide, so photos stay on the computer and nothing needs installing. Process, review each photo (click for a crop point, drag a box, change a setting and rerun it), make cards with an uploaded logo and font, run `verify`, and download everything as a zip in the command-line layout with the `overrides.json` used. No AVIF there: Pyodide's Pillow has no AVIF encoder.

@@ -7,6 +7,7 @@ import io
 import json
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -63,6 +64,29 @@ def save_with_metadata(a, path, orientation=None):
         exif[0x0112] = orientation
     icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
     pk.to_img(a).save(path, "JPEG", quality=92, exif=exif.tobytes(), icc_profile=icc)
+
+
+P3 = ((0.51512, 0.24120, -0.00105), (0.29198, 0.69225, 0.04189), (0.15710, 0.06657, 0.78407))   # XYZ, D50
+SRGB_CURVE = b"para" + struct.pack(">IHH5i", 0, 3, 0, *(round(v * 65536) for v in (
+    2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045)))
+
+
+def rgb_profile(primaries=P3, curve=SRGB_CURVE):
+    """A minimal ICC matrix profile, Display P3 unless told otherwise."""
+    def xyz(v):
+        return b"XYZ " + struct.pack(">I3i", 0, *(round(x * 65536) for x in v))
+    text = b"desc" + struct.pack(">II", 0, 5) + b"test\0" + bytes(79)
+    tags = [(b"desc", text), (b"cprt", b"text" + bytes(4) + b"none\0"), (b"wtpt", xyz((0.9642, 1.0, 0.8249)))]
+    tags += [(t, xyz(v)) for t, v in zip((b"rXYZ", b"gXYZ", b"bXYZ"), primaries)]
+    tags += [(t, curve) for t in (b"rTRC", b"gTRC", b"bTRC")]
+    table, body, off = b"", b"", 132 + 12 * len(tags)
+    for sig, data in tags:
+        table += struct.pack(">4sII", sig, off + len(body), len(data))
+        body += data + bytes(-len(data) % 4)
+    head = struct.pack(">I4sI4s4s4s", off + len(body), bytes(4), 0x02100000, b"mntr", b"RGB ", b"XYZ ")
+    head += struct.pack(">6H4s", 2026, 1, 1, 0, 0, 0, b"acsp")
+    head = head.ljust(68, b"\0") + struct.pack(">3i", 63190, 65536, 54061)
+    return head.ljust(128, b"\0") + struct.pack(">I", len(tags)) + table + body
 
 
 def leans(log):
@@ -497,6 +521,18 @@ class Inputs(TempDir):
         self.assertEqual(code, 2)   # nothing could be read
         self.assertEqual(sorted(f.name for f in (out / "WA_13-52-03").glob("*")), before)
 
+    def test_the_content_decides_the_format_not_the_name(self):
+        (self.src / "photo.jpg").write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 80 60\n%%EndComments\n"
+                                             b"showpage\n%%EOF\n")
+        with mock.patch("PIL.EpsImagePlugin.Ghostscript", side_effect=AssertionError("Ghostscript was called")):
+            code, s = self.process()
+        self.assertEqual((code, s["unreadable"], s["processed"]), (0, ["photo.jpg"], ["WA_13-52-03"]))
+        two = [pk.to_img(scene(400, 300, seed)) for seed in (1, 2)]   # phones write multi-picture JPEGs
+        two[0].save(self.src / "phone.jpg", "MPO", save_all=True, append_images=two[1:])
+        with Image.open(self.src / "phone.jpg") as im:
+            self.assertEqual(im.format, "MPO")
+        self.assertIn("phone", self.process()[1]["processed"])
+
     def test_output_inside_input(self):
         self.assertEqual(self.process(out=self.src / "out")[0], 2)
         self.assertEqual(self.process(out=self.src)[0], 2)
@@ -538,6 +574,56 @@ class Inputs(TempDir):
         self.assertEqual(code, 0)
         self.assertIn("phone", s["processed"])
         self.assertEqual(run("verify", self.tmp / "out")[0], 0)
+
+
+class ColourProfiles(TempDir):
+    """Phone photos are Display P3. Pillow in the browser has no LittleCMS, so the script converts them itself."""
+
+    def without_lcms(self):
+        real = features.check
+        return mock.patch.object(pk.features, "check", side_effect=lambda f: f != "littlecms2" and real(f))
+
+    def test_p3_colours_without_littlecms(self):
+        a = np.zeros((60, 90, 3), np.uint8)
+        for i, c in enumerate(((204, 77, 51), (77, 153, 64), (217, 166, 77))):
+            a[:, i * 30:(i + 1) * 30] = c
+        path = self.tmp / "p3.png"
+        Image.fromarray(a).save(path, icc_profile=rgb_profile())
+        with self.without_lcms():
+            out = pk.load_rgb(path, 1400) * 255
+        for x, want in ((15, (221, 64, 37)), (45, (38, 155, 48)), (75, (226, 163, 55))):
+            np.testing.assert_allclose(out[30, x], want, atol=1.5)
+
+    @unittest.skipUnless(features.check("littlecms2"), "needs LittleCMS to compare with")
+    def test_same_as_littlecms(self):
+        im = Image.fromarray(np.random.default_rng(3).integers(0, 256, (300, 300, 3), np.uint8))
+        srgb = tuple(tuple(c) for c in pk.SRGB_TO_XYZ.T)
+        table = [round(65535 * (i / 255) ** 1.8) for i in range(256)]
+        for name, profile in {
+            "P3": rgb_profile(),
+            "gamma 2.2": rgb_profile(curve=b"curv" + struct.pack(">IIH", 0, 1, 563)),
+            "table": rgb_profile(curve=b"curv" + struct.pack(">II256H", 0, 256, *table)),
+            "para 0": rgb_profile(curve=b"para" + struct.pack(">IHHi", 0, 0, 0, round(2.2 * 65536))),
+            "sRGB": rgb_profile(srgb),
+        }.items():
+            with self.subTest(profile=name):
+                lcms, own = (np.asarray(f(im, profile)).astype(int) for f in (pk.to_srgb, pk.matrix_to_srgb))
+                self.assertLessEqual(np.abs(lcms - own).max(), 2)
+                if name == "P3":
+                    self.assertGreater(np.abs(lcms - np.asarray(im)).mean(), 5)   # it was really converted
+
+    def test_unusable_profile_warns(self):
+        src = self.tmp / "in"
+        src.mkdir()
+        cmyk = rgb_profile().replace(b"RGB XYZ ", b"CMYKLab ", 1)
+        for name, icc in (("cmyk", cmyk), ("cut", rgb_profile()[:200]), ("junk", b"no profile")):
+            pk.to_img(scene(400, 300)).save(src / f"{name}.jpg", icc_profile=icc)
+        for lcms in (True, False):
+            with self.subTest(lcms=lcms), (contextlib.nullcontext() if lcms else self.without_lcms()):
+                code, text = run("process", src, self.tmp / "out", "--config", self.config(), "--json")
+                s = json.loads(text)
+                self.assertEqual((code, len(s["processed"])), (0, 3))
+                self.assertEqual(sum("colour profile" in w for w in s["warnings"]), 3)
 
 
 class CardText(TempDir):

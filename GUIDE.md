@@ -68,7 +68,7 @@ python -m pip install -r requirements.txt
 | `--json` | on any command: one JSON summary on stdout instead of the progress lines (`process`: photos, unreadable files, exports, flagged files, sheets; `cards`: cards made, missing masters; `verify`: metadata and web problems; `doctor`: versions, problems, warnings). Every summary lists the run's `warnings` |
 | `--version` | prints the script version |
 
-Exit codes: 0 ok, 1 problems found (`verify` findings, `cards` with a missing master, `doctor` problems), 2 bad arguments, config or overrides: a missing or empty input folder, an output folder inside the input folder, an `--only` name that matches no photo, a run in which no photo could be read, a value of the wrong type (`"rotate": "abc"`). Unknown keys in the config or the overrides, and overrides for photos that are not in the run, are warnings (on stderr, and in the `--json` summary), with the nearest known name: `unknown key 'rotat' is ignored (did you mean 'rotate'?)`. A photo that cannot be read (empty, truncated, not an image) is skipped with a warning and the rest of the batch runs; its exports from an earlier run are kept.
+Exit codes: 0 ok, 1 problems found (`verify` findings, `cards` with a missing master, `doctor` problems), 2 bad arguments, config or overrides: a missing or empty input folder, an output folder inside the input folder, an `--only` name that matches no photo, a run in which no photo could be read, a value of the wrong type (`"rotate": "abc"`). Unknown keys in the config or the overrides, and overrides for photos that are not in the run, are warnings (on stderr, and in the `--json` summary), with the nearest known name: `unknown key 'rotat' is ignored (did you mean 'rotate'?)`. A photo that cannot be read (empty, truncated, or not really a JPEG, PNG, WebP, TIFF or HEIC, whatever its name says) is skipped with a warning and the rest of the batch runs; its exports from an earlier run are kept.
 
 ## 6. What comes out
 
@@ -115,7 +115,7 @@ A run of one profile leaves the other profile's files, `manifest.csv` rows and r
 
 ## 7. Processing order (per photo)
 
-1. Rotate by Exif, convert any embedded colour profile (phones: Display P3) to sRGB, shrink to `master_long_edge`.
+1. Rotate by Exif, convert any embedded colour profile (phones: Display P3) to sRGB, shrink to `master_long_edge`. A profile that cannot be used (CMYK, damaged) gives a warning. Without LittleCMS, as in the browser, the script converts matrix profiles itself.
 2. Optional manual rotation (override).
 3. **Denoise**: measure noise, remove JPEG blocks and grain only when they are there.
 4. **Verticals**: find near-vertical lines; skip when they already lean less than `verticals_min_gain`; compute their vanishing point, warp so they become vertical, crop to the valid area, re-measure; revert unless the mean lean drops by at least `verticals_min_gain` degrees and by `verticals_min_gain_share` of what it was, so a crop always buys a clear gain.
@@ -282,7 +282,7 @@ A photo may be keyed by its report name or its file name (`WA_13.52.03` and `WA_
 | 3 photos (2 buildings, 1 miniature) | see `examples/`: cathedral verticals 5.1° → 0.2°, a green backdrop cast removed; the ornate square found no long edges until `{"correction": {"verticals_min_line": 0.08}}` (5.6° → 2.3°) |
 | Web profile, 1 phone photo | ~8 s; master 2000×3047; 4 widths × AVIF (22–130 KB) and WebP (32–186 KB) plus a 1200 px JPEG fallback (279 KB), all under the 300 KB budget |
 | Browser version, the 3 example photos and one 27 MP photo | about 12 s per photo with the page in front (the CLI takes about 4 s, AVIF included); the 27 MP photo processed without memory trouble; square and miniature exports within 1 level of 255 of the CLI's on average; the cathedral straightened 4.9° → 0.3° (CLI: 5.1° → 0.5°) because OpenCV finds slightly different lines in WebAssembly |
-| Automated tests | 42 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards, JSON summaries, `doctor`, the browser page's files, bad input and settings, unreadable files, card fonts, the straightening gain rule, HEIC when pillow-heif is installed); changing any correction limit makes one fail |
+| Automated tests | 46 tests on synthetic images (keystone, tilt, colour cast, noise, crops, every platform size, metadata, determinism, web profile, cards, JSON summaries, `doctor`, the browser page's files, bad input and settings, unreadable and mislabelled files, colour profiles with and without LittleCMS, card fonts, the straightening gain rule, HEIC when pillow-heif is installed); changing any correction limit makes one fail |
 
 ## 14. Browser version
 

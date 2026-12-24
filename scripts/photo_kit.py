@@ -18,18 +18,22 @@ Profiles: platforms (default) = the ad and social sizes in `platforms`; web = si
 AVIF and WebP plus a JPEG fallback, web-manifest.json with srcset strings).
 Requires: Pillow (11.2+ for AVIF), numpy, opencv-python-headless; fontTools + brotli only for woff2 fonts.
 """
-import argparse, contextlib, csv, datetime, io, json, math, os, platform, sys
+import argparse, contextlib, csv, datetime, io, json, math, os, platform, struct, sys
 from pathlib import Path
 
 import numpy as np
 import cv2
 from PIL import Image, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 HERE = Path(__file__).resolve().parent  # <skill-folder>/scripts
 DEFAULTS = HERE.parent / "config.default.json"
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
 HEIF_EXTS = {".heic", ".heif"}   # iPhone originals; read when pillow-heif is installed
+# Pillow goes by a file's content, not its name: without this list an EPS renamed to photo.jpg reaches Ghostscript.
+# "JPEG" includes the multi-picture files (MPO) of phones and cameras.
+PHOTO_FORMATS = ("JPEG", "PNG", "WEBP", "TIFF", "HEIF")
+OUTPUT_FORMATS = ("JPEG", "PNG", "WEBP", "AVIF")
 # What Pillow raises for a file it cannot decode: not an image, truncated, corrupt, or over the pixel limit
 UNREADABLE = (OSError, ValueError, EOFError, SyntaxError, Image.DecompressionBombError)
 PROFILES = ("platforms", "web")
@@ -178,18 +182,94 @@ def rel(cfg, p):
 
 # ---------------------------------------------------------------- load / colour
 
-def load_rgb(path, long_edge):
-    im = Image.open(path)
+def open_image(path, formats=PHOTO_FORMATS):
+    """Image.open limited to the formats this tool works with (those this Pillow has a reader for)."""
+    Image.init()
+    return Image.open(path, formats=[f for f in formats if f in Image.OPEN])
+
+
+# linear sRGB -> XYZ (D50), the matrix of the standard sRGB ICC profile
+SRGB_TO_XYZ = np.array([[0.4360747, 0.3850649, 0.1430804], [0.2225045, 0.7168786, 0.0606169],
+                        [0.0139322, 0.0971045, 0.7141733]])
+
+
+def icc_curve(data):
+    """An ICC tone curve ('curv' or 'para' tag) as 256 linear values, one per 8-bit level."""
+    x = np.linspace(0, 1, 256)
+    if data[:4] == b"curv":
+        n = struct.unpack(">I", data[8:12])[0]
+        if n == 0:
+            return x
+        v = np.array(struct.unpack(f">{n}H", data[12:12 + 2 * n]), dtype=np.float64)
+        return x ** (v[0] / 256) if n == 1 else np.interp(x, np.linspace(0, 1, n), v / 65535)
+    if data[:4] != b"para":
+        raise ValueError("unknown curve type")
+    kind = struct.unpack(">H", data[8:10])[0]
+    if kind > 4:
+        raise ValueError("unknown parametric curve")
+    n = (1, 3, 4, 5, 7)[kind]
+    v = [i / 65536 for i in struct.unpack(f">{n}i", data[12:12 + 4 * n])]
+    g, a, b, c, d, e, f = v + [1, 0, 0, 0, 0, 0][n - 1:]
+    if kind in (1, 2):   # below -b/a the curve is flat, at c
+        d, e, f, c = (-b / a if a else 0), c, c, 0
+    return np.where(x >= d, np.clip(a * x + b, 0, None) ** g + e, c * x + f)
+
+
+def matrix_to_srgb(im, icc):
+    """RGB image -> sRGB through a matrix profile (Display P3, Adobe RGB ...), for a Pillow without LittleCMS, as in
+    the browser. Relative colorimetric with clipping, as LittleCMS does it. ValueError for any other profile."""
+    if icc[16:24] != b"RGB XYZ ":
+        raise ValueError("not an RGB matrix profile")
+    try:
+        tags = {}
+        for i in range(struct.unpack(">I", icc[128:132])[0]):
+            sig, off, size = struct.unpack(">4sII", icc[132 + 12 * i:144 + 12 * i])
+            tags[sig] = icc[off:off + size]
+        to_xyz = np.array([[v / 65536 for v in struct.unpack(">3i", tags[t][8:20])]
+                           for t in (b"rXYZ", b"gXYZ", b"bXYZ")]).T
+        curves = [icc_curve(tags[t]).astype(np.float32) for t in (b"rTRC", b"gTRC", b"bTRC")]
+    except (KeyError, IndexError, struct.error) as e:
+        raise ValueError(f"not an RGB matrix profile ({type(e).__name__})") from e
+    m = (np.linalg.inv(SRGB_TO_XYZ) @ to_xyz).astype(np.float32)
+    lin = np.linspace(0, 1, 65536)
+    encode = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055)
+    encode = np.round(encode * 255).astype(np.uint8)
+    src = np.asarray(im)
+    out = np.empty_like(src)
+    for y in range(0, src.shape[0], 256):   # in strips: a 48 MP photo as one float array would need over 500 MB
+        strip = src[y:y + 256]
+        rgb = np.stack([curves[c][strip[..., c]] for c in range(3)], axis=-1) @ m.T
+        out[y:y + 256] = encode[np.clip(rgb * 65535 + 0.5, 0, 65535).astype(np.uint16)]
+    return Image.fromarray(out, "RGB")
+
+
+def to_srgb(im, icc):
+    """RGB image -> sRGB from its embedded profile. Raises ValueError when the profile cannot be used."""
+    if not features.check("littlecms2"):
+        return matrix_to_srgb(im, icc)
+    try:
+        src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        return ImageCms.profileToProfile(im, src, ImageCms.createProfile("sRGB"), outputMode="RGB")
+    except (ImageCms.PyCMSError, OSError, TypeError) as e:
+        raise ValueError(str(e)) from e
+
+
+def load_rgb(path, long_edge, warn_as=None):
+    """The photo upright, in sRGB, at most long_edge long, as floats 0..1. warn_as: name for a warning when its
+    colour profile cannot be used."""
+    im = open_image(path)
     im = ImageOps.exif_transpose(im)
     icc = im.info.get("icc_profile")
     if im.mode not in ("RGB", "RGBA", "L"):
         im = im.convert("RGB")
     if icc:  # phones often shoot Display P3: convert to sRGB before any maths
+        im = im.convert("RGB")
         try:
-            src = ImageCms.ImageCmsProfile(__import__("io").BytesIO(icc))
-            im = ImageCms.profileToProfile(im.convert("RGB"), src, ImageCms.createProfile("sRGB"), outputMode="RGB")
-        except Exception:
-            im = im.convert("RGB")
+            im = to_srgb(im, icc)
+        except ValueError:
+            if warn_as and icc[16:20] != b"GRAY":
+                space = icc[16:20].decode("latin-1").strip()
+                warn(f"{warn_as}: its {space} colour profile could not be converted to sRGB, so its colours may be off")
     im = im.convert("RGB")
     if max(im.size) > long_edge:
         s = long_edge / max(im.size)
@@ -785,11 +865,11 @@ def cmd_process(args):
             continue
         log = {"source": str(p)}
         try:   # read before anything is deleted: a file that cannot be read keeps its earlier exports
-            with Image.open(p) as _src:
+            with open_image(p) as _src:
                 src_w, src_h = ImageOps.exif_transpose(_src).size
-            orig = load_rgb(p, cfg["master_long_edge"])
+            orig = load_rgb(p, cfg["master_long_edge"], warn_as=p.name)
         except UNREADABLE as e:
-            why = "not an image format Pillow knows" if type(e).__name__ == "UnidentifiedImageError" else str(e)
+            why = "not a JPEG, PNG, WebP, TIFF or HEIC photo" if type(e).__name__ == "UnidentifiedImageError" else str(e)
             warn(f"{p.name} skipped: cannot read it as an image ({why})")
             unreadable.append(p.name)
             continue
@@ -970,7 +1050,7 @@ def cmd_cards(args):
         if boxes:
             warn(f"card '{spec.get('id', 'x')}' for {spec['source']}: no font has {' '.join(sorted(set(boxes)))}, "
                  f"so they show as boxes: set brand.font to a font that has them (for example Noto Sans)")
-        master = Image.open(mp).convert("RGB")
+        master = open_image(mp).convert("RGB")
         for fmt in spec.get("formats", list(cfg["card_formats"])):
             img = card(master, spec, fmt, cfg)
             L = cfg["card_formats"][fmt]
@@ -991,7 +1071,7 @@ def cmd_verify(args):
     for p in files:
         raw = p.read_bytes()
         try:
-            with Image.open(p) as im:
+            with open_image(p, OUTPUT_FORMATS) as im:
                 info = dict(im.info)
         except Exception as e:  # e.g. AVIF on a Pillow build without it: the byte scan below still runs
             info = {}
@@ -1009,7 +1089,7 @@ def cmd_verify(args):
                 if not p.exists():
                     web.append({"file": str(p), "problem": "missing"}); print("MISSING", p); continue
                 try:
-                    with Image.open(p) as im:
+                    with open_image(p, OUTPUT_FORMATS) as im:
                         size = im.size
                 except Exception:
                     size = None
