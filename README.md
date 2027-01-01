@@ -86,6 +86,17 @@ Add `--config my-brand.json` (logo, fonts, colours, url) for branded cards. [GUI
 
 Tests: `python -m unittest discover -s tests` (synthetic images, about 30 s; CI runs them on Python 3.10 to 3.14, Linux and Windows). Changes are listed in [CHANGELOG.md](CHANGELOG.md). Trigger evals for the skill description: [evals/README.md](evals/README.md).
 
+## Working over SSH
+Everything runs without a screen. The results are in the output folder you name; look at the small review sheets first and copy the rest when they are right. Run the `scp` lines on your own computer:
+
+```bash
+python ~/.claude/skills/photo-kit/scripts/photo_kit.py process ./shoot ./shoot-out --json   # one JSON summary instead of progress lines
+scp -r me@server:project/shoot-out/_review .    # before/after sheets
+scp -r me@server:project/shoot-out .            # everything
+```
+
+`--json` works with every command, and the exit codes (0 ok, 1 problems found, 2 bad input) tell a script how it went.
+
 ## Author
 Marton Rozsas · marton.rozsas@gmail.com  
 Feedback and issue reports are welcome.

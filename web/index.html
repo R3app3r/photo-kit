@@ -30,8 +30,9 @@
     </fieldset>
     <details>
       <summary>Settings (JSON)</summary>
-      <p>Anything from <a href="https://github.com/R3app3r/photo-kit/blob/main/config.default.json">config.default.json</a> you want to change, for example <code>{"jpeg_quality": 90}</code>. Brand colours and files are set in step 3.</p>
-      <textarea id="extra" rows="5" spellcheck="false">{}</textarea>
+      <p id="extra-help">Anything from <a href="https://github.com/R3app3r/photo-kit/blob/main/config.default.json">config.default.json</a> you want to change, for example <code>{"jpeg_quality": 90}</code>. Brand colours and files are set in step 3.</p>
+      <label for="extra">Your settings as JSON</label>
+      <textarea id="extra" rows="5" spellcheck="false" aria-describedby="extra-help">{}</textarea>
     </details>
     <p class="actions">
       <button id="run" disabled>Process photos</button>
@@ -42,7 +43,7 @@
 
   <section id="step-review" hidden>
     <h2>2. Review</h2>
-    <p>Each photo shows the original and the corrected master, with the decisions the script made. Click the corrected photo to set the point every crop keeps in view, or drag a box that every crop must stay inside. Change a setting, then rerun that photo.</p>
+    <p>Each photo shows the original and the corrected master, with the decisions the script made. Click the corrected photo to set the point every crop keeps in view, or drag a box that every crop must stay inside; the number fields below the photo do the same from the keyboard. Change a setting, then rerun that photo.</p>
     <div id="photos"></div>
     <details id="sheets-box">
       <summary>Review sheets</summary>

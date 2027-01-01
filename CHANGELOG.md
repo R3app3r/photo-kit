@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0
+
+- Browser version: the crop point and the crop box can be set with number fields (arrow keys change them), not only with the mouse, and the keyboard focus stays on the photo after a rerun. The settings field has a label.
+- SKILL.md is about a quarter shorter, so a run by an agent costs fewer tokens: the review table lists only what needs action, and ranking and tuning moved to GUIDE.md sections 15 and 16.
+- README: working over SSH.
+
 ## 1.4.1
 
 - Fixed: the browser version left photos in Display P3 (iPhones), Adobe RGB and other wide-gamut profiles unconverted, so their colours came out dull: Pillow has no colour management there, and the script skipped the step without a word. It now converts matrix profiles itself when LittleCMS is missing, within 1 level of 255 of the command line. Results of the command line are unchanged.

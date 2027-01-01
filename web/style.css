@@ -83,6 +83,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 .controls label { font-size: 0.9rem; }
 .controls input[type="number"], .controls select, .controls input[type="text"] { width: 100%; box-sizing: border-box; }
 .controls .wide { grid-column: 1 / -1; }
+.spots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 16px; }
 
 .thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
 .thumbs figure { margin: 0; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }

@@ -190,6 +190,8 @@ async function runProcess(only) {
     setStatus(e.message, false, true);
   } finally {
     setBusy(false);
+    // a rerun replaces the panel, and its button with it: give the keyboard focus back
+    if (only) $(`[data-stem="${CSS.escape(only)}"] .rerun`)?.focus({ preventScroll: true });
   }
 }
 
@@ -228,7 +230,33 @@ function photoPanel(stem) {
 
   const after = el("img", { src: state.files[stem + "/_after.jpg"], alt: `${stem} corrected`, draggable: "false" });
   const pick = el("div", { class: "pick" }, after);
+  const where = el("span", { "aria-live": "polite" });
+  // the same crop point and box as numbers, in percent of the photo, for the keyboard and for exact values
+  const spots = {};
+  const spot = (key, label) => el("label", {}, label,
+    spots[key] = el("input", { type: "number", min: 0, max: 100, step: 1, onchange: () => readSpots() }));
+  const readSpots = () => {
+    const v = (key, blank) => {
+      const n = parseFloat(spots[key].value);
+      return Number.isNaN(n) ? blank : Math.round(Math.min(100, Math.max(0, n)) * 10) / 1000;
+    };
+    const given = (...keys) => keys.some((k) => spots[k].value !== "");
+    if (given("fx", "fy")) ov.focus = [v("fx", 0.5), v("fy", 0.5)]; else delete ov.focus;
+    if (given("x0", "y0", "x1", "y1")) {
+      const r = [v("x0", 0), v("y0", 0), v("x1", 1), v("y1", 1)];
+      if (r[2] - r[0] <= 0.05 || r[3] - r[1] <= 0.05) {
+        where.textContent = "the box needs right and bottom at least 6 above left and top; the last good box is kept";
+        return;
+      }
+      ov.region = r;
+    } else delete ov.region;
+    marks();
+    showOverrides();
+  };
   const marks = () => {
+    const pct = (n) => (n === undefined ? "" : String(Math.round(n * 1000) / 10));
+    [["fx", ov.focus?.[0]], ["fy", ov.focus?.[1]], ["x0", ov.region?.[0]], ["y0", ov.region?.[1]],
+      ["x1", ov.region?.[2]], ["y1", ov.region?.[3]]].forEach(([key, n]) => { spots[key].value = pct(n); });
     pick.querySelectorAll(".focus, .region").forEach((n) => n.remove());
     if (ov.region) {
       const [x0, y0, x1, y1] = ov.region;
@@ -239,7 +267,6 @@ function photoPanel(stem) {
     where.textContent = [ov.focus && `focus ${ov.focus.join(", ")}`, ov.region && `region ${ov.region.join(", ")}`]
       .filter(Boolean).join("; ") || "none set";
   };
-  const where = el("span");
   let start = null;
   const at = (ev) => {
     const r = after.getBoundingClientRect();
@@ -288,13 +315,16 @@ function photoPanel(stem) {
     }),
     el("label", {}, el("input", { type: "checkbox", checked: ov.wb !== false,
       onchange: (ev) => { ev.target.checked ? delete ov.wb : ov.wb = false; showOverrides(); } }), " White balance"),
+    el("fieldset", { class: "wide spots" }, el("legend", {}, "Crop point and box, in % of the photo"),
+      spot("fx", "Point, from the left"), spot("fy", "Point, from the top"),
+      spot("x0", "Box, left edge"), spot("y0", "Box, top edge"), spot("x1", "Box, right edge"), spot("y1", "Box, bottom edge")),
     el("p", { class: "wide" }, "Crop point and box: ", where, " ",
       el("button", { type: "button", class: "quiet", onclick: () => {
         delete ov.focus; delete ov.region; marks(); showOverrides();
       } }, "Clear")),
     el("label", { class: "wide" }, "Card headline (step 3)",
       el("input", { type: "text", value: state.headlines[stem] || "", oninput: (ev) => { state.headlines[stem] = ev.target.value; } })),
-    el("p", { class: "wide" }, el("button", { type: "button", onclick: () => runProcess(stem) }, "Rerun this photo")),
+    el("p", { class: "wide" }, el("button", { type: "button", class: "rerun", onclick: () => runProcess(stem) }, "Rerun this photo")),
   );
 
   const lines = ["verticals", "wb", "levels", "denoise", "rotate", "web", "master"]
@@ -318,7 +348,7 @@ function photoPanel(stem) {
     el("h3", {}, stem),
     el("div", { class: "pair" },
       el("figure", {}, el("img", { src: state.files[stem + "/_before.jpg"], alt: `${stem} original` }), el("figcaption", {}, "Original")),
-      el("figure", {}, pick, el("figcaption", {}, "Corrected master: click for a crop point, drag for a box"))),
+      el("figure", {}, pick, el("figcaption", {}, "Corrected master: click for a crop point, drag for a box, or use the number fields"))),
     el("dl", { class: "log-lines" }, lines),
     controls, exportsBox, webNote);
   after.addEventListener("load", marks, { once: true });

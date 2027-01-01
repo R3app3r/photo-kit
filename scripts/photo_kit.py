@@ -25,7 +25,7 @@ import numpy as np
 import cv2
 from PIL import Image, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
-__version__ = "1.4.1"
+__version__ = "1.5.0"
 HERE = Path(__file__).resolve().parent  # <skill-folder>/scripts
 DEFAULTS = HERE.parent / "config.default.json"
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}

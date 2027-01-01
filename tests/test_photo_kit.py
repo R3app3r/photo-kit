@@ -673,6 +673,12 @@ class WebPage(unittest.TestCase):
         fetched = re.findall(r'fetch\("([\w.]+)"\)', worker)
         self.assertEqual(sorted(fetched), ["config.default.json", "photo_kit.py"])
 
+        script = (web / "app.js").read_text(encoding="utf-8")
+        for field in re.findall(r'<(?:textarea|input type="text") id="([\w-]+)"', html):   # every text field has a label
+            self.assertRegex(html, rf'<label for="{field}">|<label>[^<]*<input[^>]*id="{field}"', field)
+        for key in ("fx", "fy", "x0", "y0", "x1", "y1"):   # the crop point and box work without a mouse
+            self.assertIn(f'spot("{key}", ', script)
+
     def test_sheet_thumb_height(self):
         img = pk.sheet_thumb(np.zeros((300, 600, 3), np.float32))
         self.assertEqual(img.size, (pk.SHEET_H * 2, pk.SHEET_H))

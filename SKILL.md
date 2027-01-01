@@ -5,7 +5,7 @@ model: haiku
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.4.1"
+  version: "1.5.0"
 ---
 
 # photo-kit
@@ -43,20 +43,19 @@ so never publish it.
 ## Review loop (read text first, look at images last)
 1. Read the console summary and `report.json`. Per photo, act only on these signals:
 
-| Signal in report | Action |
+Fine, do nothing: a lean that ends under 1, `reverted`, `already straight`, `skipped (N lines)` on photos without
+straight edges, `wb: skipped`, `UPSCALED` up to x1.25, web `N px skipped`.
+
+| Signal | Override, then rerun and look at the sheet |
 |---|---|
-| `verticals: keystone ... lean A -> B` with B < 1 | fine |
-| `verticals: skipped (needs X deg > max)` | look at that row of the sheet; if walls clearly lean, override `{"correction": {"verticals_max_deg": X+1}}`, rerun, and check the result looks natural; if not, remove the override and note it for the human |
-| a pure tilt the detector missed | override `{"rotate": d}` (degrees, + = clockwise) |
-| `verticals: reverted` / `skipped (N lines)` / `already straight` | fine (no strong verticals, e.g. people, panoramas, curved stairs; or the gain would not pay for the crop) |
-| `skipped (N lines)` on furniture or a building whose edges clearly lean | ornament or handles break the edges up: override `{"correction": {"verticals_min_line": 0.08}}`, rerun, check the sheet |
-| people in the photo and vertical correction applied | look at the sheet; if faces or bodies look stretched, override `{"verticals": false}` |
-| `wb: skipped` | fine unless the sheet shows a colour cast; then tell the human (do not guess gains) |
-| fog, snow or a deliberate colour mood shifted by `wb` | override `{"wb": false}` |
-| manifest `TOO SMALL` | override `{"exclude": ["<platform id>"]}` or ask for the original file (chat-app copies are small) |
-| manifest `UPSCALED x1.0–1.25` | fine |
-| web `OVER BUDGET` | lower `web.quality` for that format or drop the widest width in the project config, rerun; tell the human if it stays over |
-| web notes `N px skipped (photo is W px wide)` | fine: widths are never upscaled; ask for a larger original if the site needs that width |
+| `skipped (needs X deg > max)` and walls clearly lean | `{"correction": {"verticals_max_deg": X+1}}`; if it looks unnatural, remove it and tell the human |
+| `skipped (N lines)` on a building or furniture that clearly leans | `{"correction": {"verticals_min_line": 0.08}}` |
+| a pure tilt the detector missed | `{"rotate": d}` (degrees, + = clockwise) |
+| people look stretched after straightening | `{"verticals": false}` |
+| fog, snow or a deliberate colour mood shifted by `wb` | `{"wb": false}`; a colour cast left after `wb: skipped`: tell the human |
+| `TOO SMALL` | `{"exclude": ["<platform id>"]}`, or ask for the original file (chat-app copies are small) |
+| web `OVER BUDGET` | lower `web.quality` for that format or drop the widest width in the project config; tell the human if it stays over |
+| `warning: ... colour profile` | none: ask for an sRGB or RGB original if the colours look off |
 
 2. Open the `_review` sheets once (they are small). Check: horizon and verticals straight, whites still white, no
    orange cast on wood or skin, nothing important cut off. For a bad crop, set `{"focus": [x, y]}` (0–1 of the
@@ -78,15 +77,9 @@ so never publish it.
    site's `sizes` value is a human decision (the default `100vw` suits full-width images only). A per-photo
    `"web_ratio": 1.5` override crops the web set to one ratio. The human audits everything before it goes out.
 
-## Ranking a photo library (pick candidates for the human)
-Run `process` on a folder with one sub-folder per topic (`in/<topic>/...`; stems become `<topic>__<file>`). In
-`report.json` every photo has `quality`: `source_px`, `sharpness` (Laplacian variance at 1200 px; higher = more
-detail) and `short_edge`. Rank per topic by `sharpness × min(1, short_edge/1200)`, penalise photos with `TOO SMALL`
-flags, then look at a contact sheet of the top 4–5 per topic and drop weak compositions. Report the shortlist with
-reasons; the human chooses.
-
 ## Docs
-- `GUIDE.md`: full reference (every setting, constant and output).
+- `GUIDE.md`: full reference (every setting, constant and output). Read only the section you need: 15 to pick the best
+  photos from a library, 16 when the human wants another look or a photo is dull and flat.
 - Quality history: v1 sharpened JPEG blocks into ragged edges; v2 (current) denoises adaptively first, warps with
   Lanczos, sharpens brightness only and scales sharpening to the resize, writes JPEG 95 and PNG masters.
 
@@ -100,12 +93,3 @@ reasons; the human chooses.
 - Only the organisation's own photos. No faces of clients, no house numbers, nothing with a third-party
   photographer credit in its metadata.
 - Keep originals; outputs are always new files.
-
-## Tuning (human decision, then edit the project config, not the script)
-`correction.vibrance` (default 0.15), `wb_strength` (0.8), `verticals_strength` (0.9), `verticals_max_deg` (13),
-`sharpen`, `clarity` (0 = off; 0.3–0.5 gives local contrast to a flat photo); card layout in `card_formats` (margin,
-band height, logo and text size as fractions).
-A dull photo (median lightness ~50/100, whites below ~80) gets a per-photo override, e.g.
-`{"stem": {"correction": {"levels_target_median": 0.6, "levels_clip_high": 99.0, "clarity": 0.5}, "vibrance": 0.3}}`;
-on a test photo this lifted the median from 51 to 60 and the whites from 76 to 85. `--only` takes a file name or a
-`folder__name` stem.

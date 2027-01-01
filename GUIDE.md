@@ -44,7 +44,7 @@ python -m pip install -r requirements.txt
 - Website images: each photo in several widths as AVIF and WebP with a JPEG fallback, ready `srcset` strings and a byte budget (`--profile web`).
 - Straightening phone shots of rooms and furniture (converging verticals) in bulk.
 - Cleaning chat-app or re-saved JPEGs (compression blocks) before publishing.
-- Ranking a photo library: the report scores sharpness and resolution so the best candidates surface first.
+- Ranking a photo library: the report scores sharpness and resolution so the best candidates surface first (section 15).
 - Any brand: supply a project config with logo, fonts and colours.
 
 ## 4. Workflow
@@ -291,7 +291,7 @@ A photo may be keyed by its report name or its file name (`WA_13.52.03` and `WA_
 | File | What |
 |---|---|
 | `web/index.html`, `web/style.css` | The page: photos, review, cards, download |
-| `web/app.js` | Form, previews, per-photo overrides (the crop point and box come from clicks and drags on the corrected master) |
+| `web/app.js` | Form, previews, per-photo overrides (the crop point and box come from clicks and drags on the corrected master, or from number fields that work with the keyboard) |
 | `web/worker.js` | Loads Pyodide v314.0.8 and its Pillow, numpy, OpenCV, fontTools and brotli from jsDelivr, then runs the script |
 
 Differences from the CLI: no AVIF (Pyodide's Pillow has no AVIF encoder, so web exports are WebP plus the JPEG fallback); about three times slower; about 22 MB on the first visit, cached after that; one woff2 or ttf font file for cards (the CLI also takes a list of subsets). Straightening can differ by a fraction of a degree, because OpenCV finds slightly different lines in WebAssembly; the other exports are the same to within rounding.
@@ -303,6 +303,22 @@ mkdir -p _site && cp web/* scripts/photo_kit.py config.default.json _site/ && py
 ```
 
 `.github/workflows/pages.yml` builds the same folder and publishes it to GitHub Pages on every push to `main` that changes `web/`, the script or the defaults.
+
+## 15. Ranking a photo library (pick candidates for the human)
+Run `process` on a folder with one sub-folder per topic (`in/<topic>/...`; stems become `<topic>__<file>`). In
+`report.json` every photo has `quality`: `source_px`, `sharpness` (Laplacian variance at 1200 px; higher = more
+detail) and `short_edge`. Rank per topic by `sharpness × min(1, short_edge/1200)`, penalise photos with `TOO SMALL`
+flags, then look at a contact sheet of the top 4–5 per topic and drop weak compositions. Report the shortlist with
+reasons; the human chooses.
+
+## 16. Tuning (human decision, then edit the project config, not the script)
+`correction.vibrance` (default 0.15), `wb_strength` (0.8), `verticals_strength` (0.9), `verticals_max_deg` (13),
+`sharpen`, `clarity` (0 = off; 0.3–0.5 gives local contrast to a flat photo); card layout in `card_formats` (margin,
+band height, logo and text size as fractions).
+A dull photo (median lightness ~50/100, whites below ~80) gets a per-photo override, e.g.
+`{"stem": {"correction": {"levels_target_median": 0.6, "levels_clip_high": 99.0, "clarity": 0.5}, "vibrance": 0.3}}`;
+on a test photo this lifted the median from 51 to 60 and the whites from 76 to 85. `--only` takes a file name or a
+`folder__name` stem.
 
 ---
 
